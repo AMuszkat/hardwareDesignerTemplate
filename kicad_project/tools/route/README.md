@@ -1213,7 +1213,24 @@ its docstring. What the spec has to be told:
 - **A leg's `"src"` is a grid point** -- a via site a leg STARTS from is snapped to the grid before it is
   given to the group that ends there (`source ... is not a grid point` otherwise). A hop that starts at an
   existing track's end takes a guide whose first segment goes ON in the direction the track arrives: left
-  free, it turns back after one cell and `check` fails `RULE angle` on a 0.02 mm stub.
+  free, it turns back after one cell and `check` fails `RULE angle` on a 0.02 mm stub. A spec builder
+  snaps every src itself before a run: a track end takes a 45-degree stub shorter than half a track that
+  turns by at most 45 degrees (its heading becomes `"dir"`, 1..8 clockwise from east, y down), a via end the
+  nearest grid point inside its pad; a set of ends on mixed offsets takes a finer `pitch` that holds them
+  all. TRAP (board1 R4, 2026-11-28): `AUD_FS: source (34.275, 14.66) is not a grid point` cost a run.
+- **A block with no `"vias"` key is a via ban, and "not shut in" is not a legal start.** A block
+  `{"rect": ..., "layers": ["F.Cu"]}` meant as a layer rule ("F only east of x 35") bans vias over its
+  rect too, so write `"vias"` on every block. `reach()` is an 8-neighbour flood with no corner rule and no
+  turn rule, so its "not shut in" can hide a start hemmed by its own heading: a src whose `"dir"` points
+  into another net's halo, with both 45-degree sides refused by the corner rule. Give every track src an
+  explicit `"dir"` (its kept track's heading) and every track goal `"goal_dirs"` (within 45 degrees of the
+  kept track that leaves it). Before a round is booked, run a flood with the spec's own blocks, start
+  heading, goal_dirs and corner rule, on the base minus the lifted copper. A hemmed end retreats one kept
+  segment: lift it and flood again. A WALLED verdict under a broad via ban is a lead, not a proof. TRAP
+  (board1 R4 r4_lowspeed3, 2026-11-28): an F-only block with no `"vias"` walled PDM_CLK and two more into a
+  pocket with no via site; GPIO21's N start sat 0.1945 mm from another net's diagonal (halo 0.2032); the
+  router-free floods that sized the run passed 18/18 because they had no via ban, heading or corner rule.
+  The preflight that catches both (about 10 s): board1 `tmpWork/R4lowspeed/preflight.py`.
 - **A via site kept open for a later group is a wall for this one.** A reserved site beside a column of
   sites closed the only way north out of a pocket; the track it shut in went 32 mm round. Before fixing
   sites, draw every track that must pass BETWEEN them, lane by lane.
