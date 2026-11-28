@@ -234,25 +234,31 @@ def board_via(pcbnew, b, t, net, clr):
                 o="on the board", unfl=unfl, clr=clr, drill_r=mm(t.GetDrillValue()) / 2)
 
 
-def via_halo(v, L, rail, sc, holeclr, w_half, F=None, keep_pads=None):
+def via_halo(v, L, rail, sc, holeclr, w_half, F=None, keep_pads=None, own=0.0):
     """A board via's halo radius on copper layer L (centre to a routed track's centreline).
 
     v: the via record ("r" pad radius, "drill_r" hole radius, "unfl" its inner layers NOT flashed
     -- unconnected-layer mode "remove", 14_fab's non-functional pads -- "net").
     rail: v's net is GND or a rail (rail_nets()).  sc: the signal figure, SC(v's own clearance).
     F: the field v is in, when L is one of the field's open layers ("_clr", "_shrink").
+    own: the stricter of the two items' OWN clearances -- the via's and the routed nets' class
+    (RCLR) -- without the spec's foreign-pad figure (PADCLR/padclr, which sc carries).
     Flashed (or a keep_pads net there): the pad -- r + sc (the field's figure in a field) + w/2.
     Not flashed: only the HOLE is there, and its figure is measured from the hole wall --
-    a rail: the board's copper-to-hole (KiCad's hole_clearance, all DRC tests there);
+    a rail: copper-to-hole, and the copper clearance of the pair (own) too: KiCad's DRC gives a
+    via its hole as its shape on a layer it does not flash, and holds a track off it by the
+    stricter class (board1 R1 D1_Ah, 2026-11-28: five SE_50 tracks 0.179-0.197 from the hole of a
+    GND via, two 0.130-0.147 from a +1V8 one -- 'netclass SE_50 clearance 0.2032' -- when the halo
+    kept copper-to-hole 0.1778 alone); in a field, the field's figure, as a signal's;
     a signal: its own spacing sc, or the field's figure in a field, never below copper-to-hole."""
     keep = v["net"] in (keep_pads or {}).get(L, ())
     bare = L in v.get("unfl", ()) and not keep and v.get("drill_r") is not None
     if F is not None:
         if bare:
-            return v["drill_r"] + (holeclr if rail else max(F["_clr"], holeclr)) - F["_shrink"] + w_half
+            return v["drill_r"] + max(F["_clr"], holeclr) - F["_shrink"] + w_half
         return v["r"] + F["_clr"] - F["_shrink"] + w_half
     if bare:
-        return v["drill_r"] + (holeclr if rail else max(sc, holeclr)) + w_half
+        return v["drill_r"] + (max(holeclr, own or 0.0) if rail else max(sc, holeclr)) + w_half
     return v["r"] + sc + w_half
 
 
@@ -1024,8 +1030,8 @@ def main():
                 # the full figure: off the field's open layers, and past its edge
                 # (not `full`: that name is the net table write_partial reads -- a float there crashed
                 # every router run at its first partial write, board1 R1 r211)
-                r_full = via_halo(v, L_, rail, SC(v.get("clr")), HOLECLR, maze.W / 2, keep_pads=KEEP)
-                rr = (via_halo(v, L_, rail, SC(v.get("clr")), HOLECLR, maze.W / 2, F=F, keep_pads=KEEP)
+                r_full = via_halo(v, L_, rail, SC(v.get("clr")), HOLECLR, maze.W / 2, keep_pads=KEEP, own=max(v.get("clr") or 0.0, RCLR))
+                rr = (via_halo(v, L_, rail, SC(v.get("clr")), HOLECLR, maze.W / 2, F=F, keep_pads=KEEP, own=max(v.get("clr") or 0.0, RCLR))
                       if L_ in F.get("open", []) else r_full)
                 G.block_disc([L_], v["x"], v["y"], rr)
                 ROUND[L_].append((v["x"], v["y"], rr, v["net"]))
@@ -1039,7 +1045,7 @@ def main():
             G.mark(f"via of {v['net'] or 'no net'} at {at_(v['x'], v['y'])}, {v['o']}")
             rail = v["net"] in RAIL
             for L_ in LAYERS:
-                rr = via_halo(v, L_, rail, SC(v.get("clr")), HOLECLR, maze.W / 2, keep_pads=KEEP)
+                rr = via_halo(v, L_, rail, SC(v.get("clr")), HOLECLR, maze.W / 2, keep_pads=KEEP, own=max(v.get("clr") or 0.0, RCLR))
                 G.block_disc([L_], v["x"], v["y"], rr)
                 ROUND[L_].append((v["x"], v["y"], rr, v["net"]))
             # as maze.static_via: the "via" layer keeps the pad, flashed or not

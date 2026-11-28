@@ -57,6 +57,17 @@ def test_gnd_unflashed_in_channel():
     close(via_halo(v, "F.Cu", True, 0.284, HOLECLR, W2), 0.2 + 0.284 + W2)        # flashed: the pad
 
 
+def test_rail_unflashed_keeps_the_pair_clearance():
+    """A GND / +1V8 via's bare hole beside an SE_50 track: KiCad's DRC gives the via its hole as its
+    shape there and holds the track off it by the stricter class, 0.2032 -- not copper-to-hole alone
+    (board1 R1 D1_Ah, 2026-11-28: five tracks 0.179-0.197 from a GND hole, 'netclass SE_50 clearance
+    0.2032'). The spec's foreign-pad figure (sc, 0.284) still does not apply to a rail's hole."""
+    v = dict(PAD, net="GND")
+    close(via_halo(v, "In1.Cu", True, 0.284, HOLECLR, W2, own=0.2032), 0.1 + 0.2032 + W2)
+    close(via_halo(v, "In1.Cu", True, 0.284, HOLECLR, W2, own=0.1016), 0.1 + HOLECLR + W2)  # never below
+    close(via_halo(v, "F.Cu", True, 0.284, HOLECLR, W2, own=0.2032), 0.2 + 0.284 + W2)      # flashed: as before
+
+
 def test_dq_unflashed():
     """A DQ via (own clearance 0.2032): its hole wall keeps the DQ's spacing."""
     v = dict(PAD, net="DQ3")
@@ -88,10 +99,10 @@ def test_inside_field():
     # the field's 0.1016 is less than the hole's: 0.1778 from the wall, signal or rail
     close(via_halo(sig, "In1.Cu", False, 0.2032, HOLECLR, W2, F=F), 0.1 + HOLECLR - 0.05 + W2)
     close(via_halo(gnd, "In1.Cu", True, 0.2032, HOLECLR, W2, F=F), 0.1 + HOLECLR - 0.05 + W2)
-    # a field figure above the hole's holds for a signal, not for a rail
+    # a field figure above the hole's holds for a signal and a rail alike (the pair's clearance)
     F2 = {"_clr": 0.25, "_shrink": 0.05}
     close(via_halo(sig, "In1.Cu", False, 0.2032, HOLECLR, W2, F=F2), 0.1 + 0.25 - 0.05 + W2)
-    close(via_halo(gnd, "In1.Cu", True, 0.2032, HOLECLR, W2, F=F2), 0.1 + HOLECLR - 0.05 + W2)
+    close(via_halo(gnd, "In1.Cu", True, 0.2032, HOLECLR, W2, F=F2), 0.1 + 0.25 - 0.05 + W2)
     # flashed in the field: the pad at the field's figure, as before
     close(via_halo(sig, "F.Cu", False, 0.2032, HOLECLR, W2, F=F), 0.2 + 0.1016 - 0.05 + W2)
 
