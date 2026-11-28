@@ -2196,6 +2196,18 @@ has moved. `budget.py`'s docstring is the manual; in short:
   reserves) moved too. TRAP (board1 NORTHGAP, Q128 / D138, 2026-11-25): the ceiling plateaued with 4
   nets in two knots, each with a free layer and an unshut via; the wall said DOES NOT FIT and the
   answer was to hand-lay two layer changes -- one round trip lost.
+- **A knot's hand-lay model walls everything the plan builder will put back, and checks lengths before
+  it is called a lay.** Wall every piece the plan builder re-lays after the partial (a staged plan's
+  "west" pieces, a cut end's kept stub), not only the partial's routes. Wall a net laid earlier in a
+  joint by its smoothed centre line plus its halo, not by the raster cells it took: a cell wall leaves
+  gaps of about 0.1 mm that planclr then finds. A joint of more than three nets tries every order of
+  the nets that are not fixed, not a few heuristic orders: fix the first k nets and try every order of
+  the rest. A knot "lays" only when each re-laid net (the crossing nets and every neighbour it re-routes)
+  is inside the handoff's length or delay bound, and that bound is the one tuning can still reach,
+  since tuning only adds length. A lay that breaks the bound is a length term, not a lay. TRAP (board1
+  R1, 2026-11-28): the first model left the 15 west pieces unwalled, so both of its briefs crossed
+  them; the second model walled them and laid both halves, but the lays pushed CA4_B, CKE1_A and CA3_A
+  past the CA bound (CK_T 200 + 25 ps).
 - **The table says what stops its ceiling, and a part that stops it is a term.** A table with no
   closing row whose ceiling is `"closes": false` carries on that row `"blocked_by": [{"what": "pad
   C12.1 over the lane end (3.2, 4.1)", "part": "C12"}, {"what": "the via site reserved at (1.0, 2.0)",
