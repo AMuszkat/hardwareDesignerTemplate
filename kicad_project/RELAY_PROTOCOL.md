@@ -202,9 +202,18 @@ changes it offers are the rows that CLOSED, cheapest first. So:
   was not enough). If the row concept would grant is not there, the answer
   is the count that is missing, not a term.
 - **A wall titled `DOES NOT FIT` is the user's at once.** Its ceiling did not
-  close: no routing term is left, and what moves is the design's -- a part
-  out of the group's field, a layer, a net. Concept does not answer it
-  alone, and does not answer it with a term.
+  close AND the topology planner (`tools/route/chanplan.py`, every term
+  granted) PROVED it: infeasible, with the cheapest further terms that close
+  it in the model, if any. Those terms are the ladder, put to the user once;
+  what moves is the design's -- a part out of the group's field, a layer, a
+  net. Concept does not answer it alone, and does not answer it with a term.
+  A router window that ended, a plateau or a time limit is never a proof:
+  `budget.py` refuses that title without the planner's result, and a PLAN
+  the planner found is the group's own lead, laid before any wall.
+- **`THE PLANNER'S PLAN DID NOT LAY`** is concept's, not the user's: the
+  planner is a relaxation, so what stopped the lay is missing from the
+  model. Concept adds it (a cut, a conflict) and solves again, and answers
+  with the new plan or the proof. No term is granted on it.
 - **An answer reopens a share, not a budget**: half of the tier's rounds and
   time after a group's first wall, a quarter after every later one. That is
   enough to re-prove and lay the plan a closing row already holds; an answer

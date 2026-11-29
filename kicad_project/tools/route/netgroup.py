@@ -167,7 +167,7 @@ or the --timeout; 3 stuck; 4 blocked):
     one another layer, move the via, widen the window.  Before this a run
     like that used every one of its --iters (board1's R2 on In2.Cu: two nets,
     six cells, 433 iterations).
-  PLATEAU (exit 1), `--plateau N` (default 0: off): the best overlap count of
+  PLATEAU (exit 1), `--plateau N` (default 40; 0: off): the best overlap count of
     the last N iterations is not --plateau-pct (2 %) below the best before
     them -- the overlaps move without shrinking.  The best iteration and both
     counts are printed and the partial written; repair still runs.
@@ -459,10 +459,10 @@ def main():
                     help="stop a leg as STUCK (exit 3) when its overlaps have sat on the same cells for this "
                          "many iterations -- no new cell, no fewer -- and no net on them has a way round the "
                          "others; the nets and the place are printed.  0: never (run to --iters)")
-    ap.add_argument("--plateau", type=int, default=0,
+    ap.add_argument("--plateau", type=int, default=40,
                     help="stop a leg (exit 1, state 'plateau') when the best overlap count of the last N "
                          "iterations is not --plateau-pct below the best before them -- overlaps that move "
-                         "without shrinking, which --stall lets run.  0 (default): off; try 40-60 on a long leg")
+                         "without shrinking, which --stall lets run.  Default 40; 0: off (run to --iters). A knot that plateaus goes to chanplan.py, not to a longer run")
     ap.add_argument("--plateau-pct", type=float, default=2.0,
                     help="percent the last --plateau iterations must improve the best count by (default 2)")
     a = ap.parse_args()

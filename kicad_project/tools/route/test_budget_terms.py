@@ -98,8 +98,12 @@ def table(hb, terms, rows, key="G", touch=True, blocked=None, extra=None):
                 and "blocked_by" not in r):
             r["blocked_by"] = blocked or [{"what": "the lane end is boxed by a via site", "part": None,
                                     "wall": "fixed", "why": "10_layout #4: the via site is reserved"}]
+        if (set(r.get("moved") or []) == set(terms) and r.get("closes") is False and "planner" not in r
+                and not (extra or {}).get("_no_planner")):
+            r["planner"] = {"n/a": "a test fixture, not a bus"}
         full.append(r)
-    p.write_text(json.dumps(dict({"terms": terms, "rows": full}, **(extra or {}))))
+    p.write_text(json.dumps(dict({"terms": terms, "rows": full},
+                            **{k: v for k, v in (extra or {}).items() if k != "_no_planner"})))
     return p
 
 
@@ -315,6 +319,43 @@ class TermsTable(unittest.TestCase):
                 {"what": "DMI0_B's cut point", "part": None, "wall": "router", "counted": seed["evidence"]}]), seed])
             TT, errs = B.read_terms(hb, "G")
             self.assertEqual(errs, [])
+
+    def test_does_not_fit_is_the_planners_proof(self):
+        """board1 R1, 2026-11-29: eighteen walls, each a router window that ended; the planner found plans for two."""
+        row = dict(moved=["T1", "T2", "T3"], closes=False, left=1)
+        with board(group(job(1, 60.0))) as hb:
+            (hb / "tmpWork/plan").mkdir(parents=True, exist_ok=True)
+            res = hb / "tmpWork/plan/result.json"
+            # no planner named: refused
+            table(hb, TERMS3, [row], extra={"_no_planner": True})
+            TT, errs = B.read_terms(hb, "G")
+            self.assertIsNone(TT)
+            self.assertIn("DOES NOT FIT is a PROOF", errs[0])
+            # a time limit is no proof
+            res.write_text(json.dumps({"status": "UNKNOWN", "variants": {}}))
+            table(hb, TERMS3, [dict(row, planner="tmpWork/plan/result.json")])
+            TT, errs = B.read_terms(hb, "G")
+            self.assertIn("never read as infeasible", errs[0])
+            # proven infeasible: the table stands, the wall quotes the proof and the ladder
+            res.write_text(json.dumps({"status": "RELAXED", "input": "in.json", "best_variant": "base",
+                                       "variants": {"base": {"status": "RELAXED", "core": ["HDI"],
+                                                             "relaxation": [{"term": "HDI", "cost": 5}]}}}))
+            TT, errs = B.read_terms(hb, "G")
+            self.assertEqual(errs, [])
+            txt = "\n".join(B.closing_lines(TT, "G"))
+            self.assertIn("The planner's proof", txt)
+            self.assertIn("further terms that close it in the model: HDI", txt)
+            # a plan: a lead, laid as a row and named
+            res.write_text(json.dumps({"status": "PLAN", "variants": {}}))
+            TT, errs = B.read_terms(hb, "G")
+            self.assertIn("A LEAD", errs[0])
+            laid = dict(row, evidence="tmpWork/terms/laid.json", lead="the planner's plan")
+            (hb / "tmpWork/terms").mkdir(parents=True, exist_ok=True)
+            (hb / laid["evidence"]).write_text("{}")
+            table(hb, TERMS3, [dict(row, planner="tmpWork/plan/result.json", planner_counted=laid["evidence"]), laid])
+            TT, errs = B.read_terms(hb, "G")
+            self.assertEqual(errs, [])
+            self.assertIn("The planner's plan did not lay", "\n".join(B.closing_lines(TT, "G")))
 
     def test_a_ceiling_that_does_not_close_is_a_whole_table(self):
         TT, errs = self.read(TERMS3, [dict(moved=["T3", "T2", "T1"], closes=False, left=5)])

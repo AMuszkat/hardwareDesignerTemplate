@@ -126,9 +126,12 @@ but `check` A LEAD, and the reopened group owes its gated plan before any
 copper. **A closing row that moves only what the handoff already lets you
 move** (a part inside its own rule, a layer no row binds) **is not a
 question**: find the sites, lay it, and keep the wall for the part that finds
-no place. **A ceiling that does not close is not a question about a term**: the
-wall is titled `DOES NOT FIT`, and what moves next -- a part out of the
-group's field, a layer, a net -- is the user's at once. **A reopen is not a
+no place. **A ceiling that does not close is not a question about a term**: run
+the topology planner on it (`tools/route/chanplan.py`, every term granted,
+its result named on the ceiling row). Only its PROOF titles the wall `DOES
+NOT FIT`, and what moves next -- a part out of the group's field, a layer, a
+net -- is the user's at once; a PLAN it finds is your own lead, laid before
+any wall; a time limit is no answer. **A reopen is not a
 refill**: an answered wall reopens its group with half of the tier's budget,
 a later one with a quarter -- enough to re-prove and lay the plan the table
 closed, never to search again. When an answer comes back as a LADDER

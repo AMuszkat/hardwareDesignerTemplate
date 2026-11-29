@@ -1595,7 +1595,7 @@ would pass with the nets that are NOT in conflict lifted — then another `--see
 detector reads the grid and changes nothing: a run that converges gives the same plan
 with it on or off.
 
-**PLATEAU** (`--plateau N`, default 0: off; `--plateau-pct X`, default 2) stops a
+**PLATEAU** (`--plateau N`, default 40, 0: off; `--plateau-pct X`, default 2) stops a
 negotiation whose overlaps keep MOVING without shrinking — which STUCK lets run, since
 it needs the same cells: when the best overlap count of the last N iterations is not
 X % below the best before them (`maze.plateau_reached`), the leg ends with `PLATEAU at
@@ -1603,11 +1603,13 @@ this leg: best B contested cell(s) at iteration I ...`, exit 1, `"state": "plate
 in the partial; `--repair` still runs. board1's In2 legs (2026-11-15) are what it is
 for: four runs to a 1500 s `--timeout`, NOT ROUTED, each within 0–11 % of its
 iteration-40 best after 121–300 iterations (rIn2s: 1297 cells at 20, 1292 at 170) —
-about 155 minutes of one 8-hour stretch. It is OFF by default because a flat count is
-no proof (the harness's fixture sits flat from iteration 2 and converges at 14:
-`--plateau 10` cuts it, 20 does not; `tests/test_router_plateau.py`). On a long leg
-whose iterations take seconds, ask for `--plateau 40` (or 60) instead of waiting for
-the `--timeout`; it reads the counts and changes nothing in a run that converges.
+about 155 minutes of one 8-hour stretch. It is ON at 40 by default since 2026-11-29 (it was
+off: board1 R1's walls kept ending at a window, not at a plateau). A flat count is no proof
+either way (the harness's fixture sits flat from iteration 2 and converges at 14:
+`--plateau 10` cuts it, 20 does not; `tests/test_router_plateau.py`), so a leg that
+plateaus is not a wall: its knot goes to `chanplan.py`, which proves it infeasible or
+hands back a topology to lay. `--plateau 0` runs to `--iters`; it reads the counts and
+changes nothing in a run that converges.
 
 `<plan>.partial.json` carries the same diagnosis as data: `"state": "blocked"` with
 a `"blocked"` list, or `"state": "stuck"` with `"stuck"` (nets, boxes per layer in
@@ -2725,6 +2727,12 @@ must move together. Run it before the first router round of a bus and after ever
   matched the CA4_B x CA5_B knot (infeasible with every term) and the laid CA delays over the bound,
   but found plans for two knots the router had walled (a site exchange, two DQ crossings): those
   were detour room the router did not find, or a constraint the ports lacked.
+- **A wall is DOES NOT FIT only on its proof** (`budget.py`, `planner_verdict`): the ceiling row of a
+  table no row closes names the result, `"planner": "tmpWork/<task>/result.json"`, solved with every
+  term granted. NO_RELAXATION or RELAXED* stands (the relaxation is the ladder the user is asked once);
+  PLAN is a lead, laid as a row (`"lead": "the planner's plan"`) and named (`"planner_counted"`) --
+  if it does not lay, the wall is THE PLANNER'S PLAN DID NOT LAY and concept adds the missing
+  constraint; UNKNOWN is no answer. A group it cannot model says why: `"planner": {"n/a": "..."}`.
 - Tests: `python3 tools/route/test_chanplan.py` (15 synthetic buses, under a second).
 
 ## A bus between two BGAs: test cheaply, use the cores, prove the chain whole (board1's U1-U500 DRAM)

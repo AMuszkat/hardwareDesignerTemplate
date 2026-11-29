@@ -121,6 +121,10 @@ rows of a table that CLOSED on a scratch copy, and the table starts from the loo
   that copper or ran that effort ("lead" on that row) -- and the table is refused while one is
   not.  The router's own "may open it" line in the ceiling's note or evidence is a router lead.
   (board1 R1, Q147: DOES NOT FIT with a router lead and three of its own lays uncounted.)
+  DOES NOT FIT IS A PROOF: that ceiling also names the planner's result, "planner":
+  "tmpWork/<task>/result.json" (chanplan.py, every term granted), and the table stands only on a
+  proof (NO_RELAXATION, RELAXED*); a PLAN is a lead laid as a row and named ("planner_counted"),
+  UNKNOWN is no answer; a group it cannot model says why, "planner": {"n/a": "..."} (planner_verdict).
   "evidence": the variant's result, a file of the board folder written in this
   epoch -- a table counted for an earlier wall is refused.  A row with "moved": [] is the
   published terms as they stand (more effort only).  `budget.py terms <group>` checks the
@@ -1182,12 +1186,16 @@ def read_terms(hb, key, since=0.0):
                 errs.append(f"term {tid} has no row of its own: the ceiling closes, so count {tid} ALONE or every "
                             f"term BUT {tid} -- which terms the group needs is the question")
     errs += ceiling_blockers(D, terms, ceiling, rows, hb)
+    pv = None
+    if ceiling is not None and ceiling["closes"] is False and not any(r["closes"] is True for r in rows):
+        pv, perrs = planner_verdict(ceiling, rows, hb, since)
+        errs += perrs
     errs += crossing_rows(terms, rows)
     if errs:
         return None, errs
     rows.sort(key=lambda r: r is not ceiling)             # the ceiling first, the rest as written
     closing = sorted((r for r in rows if r["closes"] is True), key=lambda r: rank(r["moved"]))
-    return dict(D, terms=terms, rows=rows, ceiling=ceiling, closing=closing, path=str(rel),
+    return dict(D, terms=terms, rows=rows, ceiling=ceiling, closing=closing, path=str(rel), planner=pv,
                 sha=hashlib.sha256(raw).hexdigest()[:12]), []
 
 
@@ -1281,6 +1289,68 @@ def _lead_errs(D, ceiling, rows, hb):
             errs.append(f"the ceiling carries the router's own lead (\"{m.group(0)}\") and no blocker is "
                         f"\"wall\": \"router\" with its count: run that effort on every term and name its row")
     return errs
+
+
+PLANNER_PROOF = {
+    "NO_RELAXATION": "infeasible with every term it was given, and with every further term it priced: proven",
+    "RELAXED": "infeasible with every term it was given: proven; the cheapest set of further terms that closes it "
+               "in the model, proven cheapest",
+    "RELAXED_UNPROVEN": "infeasible with every term it was given: proven; a set of further terms closes it in the "
+                        "model, not proven cheapest"}
+
+
+def planner_verdict(ceiling, rows, hb, since=0.0):
+    """DOES NOT FIT IS A PROOF, NEVER THE END OF A WINDOW.  A ceiling no row closes names the topology
+    planner's result on that row -- "planner": "<chanplan.py's result.json, a file of the board folder>",
+    run with every term of the table granted -- and the wall is DOES NOT FIT only when the planner PROVED
+    it: NO_RELAXATION, or RELAXED / RELAXED_UNPROVEN (infeasible on the terms it was given; its
+    `relaxation` is the ladder the user is asked once).  PLAN: the model found a topology the router did
+    not -- a LEAD, counted on the group's share: lay that plan, every term moved, as a row of its own
+    ("lead": "the planner's plan"), and name it, "planner_counted": "<its evidence>"; if it does not
+    close, the wall is THE PLANNER'S PLAN DID NOT LAY (the model lacks what stopped it: concept adds it
+    as a cut, never a term).  UNKNOWN / LOOP_LIMIT: no proof -- a longer --time, not a wall.  A group
+    the planner cannot model says why: "planner": {"n/a": "<why>"}, quoted in the wall.  (board1 R1,
+    2026-11-29: eighteen walls over five days, each a router window that ended; the planner, run on
+    the board, found a plan for two of the walled knots and proved a third infeasible.)
+    -> ({"path", "status", "input", "relaxation", "core", "counted"} | {"na": why} | None, errors)."""
+    p = ceiling.get("planner")
+    if isinstance(p, dict) and str(p.get("n/a") or "").strip():
+        return {"na": str(p["n/a"]).strip()}, []
+    if not isinstance(p, str) or not p.strip():
+        return None, ["no row closes, and DOES NOT FIT is a PROOF, never a window that ended: run "
+                      "tools/route/chanplan.py on the group with every term of the table granted, and name its "
+                      "result on the ceiling row -- \"planner\": \"tmpWork/<task>/result.json\" -- or say why it "
+                      "cannot model the group: \"planner\": {\"n/a\": \"<why>\"} (README, 'chanplan.py')"]
+    f = Path(hb) / p
+    if Path(p).is_absolute() or ".." in Path(p).parts or not f.is_file():
+        return None, [f"\"planner\": {p}: no such file inside the board folder"]
+    if f.stat().st_mtime < since:
+        return None, [f"\"planner\": {p} is older than the board it describes: solve it again on today's copper"]
+    try:
+        R = json.loads(f.read_text())
+    except (OSError, ValueError) as e:
+        return None, [f"\"planner\": {p}: not chanplan's result.json ({e})"]
+    st = str(R.get("status"))
+    bv = (R.get("variants") or {}).get(R.get("best_variant")) or {}
+    core = sorted({t for v in (R.get("variants") or {}).values() for t in (v.get("core") or [])})
+    info = {"path": p, "status": st, "input": R.get("input"), "core": core,
+            "relaxation": [x.get("term") for x in (bv.get("relaxation") or [])]}
+    if st in PLANNER_PROOF:
+        return info, []
+    if st == "PLAN":
+        c = str(ceiling.get("planner_counted") or "")
+        r = next((r for r in rows if c and str(r.get("evidence")) == c and r is not ceiling), None)
+        if r is None:
+            return None, [f"the planner found a plan ({p}): a topology the router did not find is A LEAD, counted "
+                          f"on the group's own share and asked of no one. Lay its plan.json (each line's layers, via "
+                          f"sites, order), every term moved, as a row of its own (\"lead\": \"the planner's plan\"), "
+                          f"and name it on the ceiling: \"planner_counted\": \"<its evidence>\""]
+        if r["closes"] is None:
+            return None, [f"\"planner_counted\": its count ({c}) gave no answer in its window -- the lead is still "
+                          f"uncounted"]
+        return dict(info, counted=c), []
+    return None, [f"the planner ({p}) says {st}: no proof either way, so the wall is not DOES NOT FIT. Solve it "
+                  f"again with a longer --time or more --workers; a time limit is never read as infeasible"]
 
 
 def ceiling_blockers(D, terms, ceiling, rows, hb="."):
@@ -1377,7 +1447,22 @@ def closing_lines(TT, key):
                     "grant. This wall is NOT `DOES NOT FIT`: what is missing is the count -- fewer nets a race, on "
                     "the copper the race before laid, or the ceiling's knots hand-laid as gates (README, 'DOES NOT "
                     "FIT is read from the ceiling's knots') -- and concept answers it with that, never with a term."]
-        return blockers_lines(TT) + ["", "**No change the board can name closes it.** With every term above moved "
+        pv = TT.get("planner") or {}
+        if pv.get("status") == "PLAN":
+            return blockers_lines(TT) + ["", f"**The planner's plan did not lay.** The router could not close "
+                f"{key} with every term above moved, and the planner (`{pv['path']}`) found a topology for it; the "
+                f"row that laid that topology (`{pv['counted']}`) left nets open. The planner is a RELAXATION, so "
+                "the model lacks what stopped the lay (the blockers above): concept adds it to the model as a cut "
+                "or a conflict and solves again -- a proof of no fit, or a plan that lays. NOT `DOES NOT FIT`: "
+                "nothing is the user's yet, and no term is granted on it."]
+        proof = (["", f"**The planner's proof** (`{pv['path']}`, input `{pv.get('input')}`): "
+                  f"{PLANNER_PROOF[pv['status']]}"
+                  + (f". The cheapest further terms that close it in the model: {', '.join(pv['relaxation'])} -- "
+                     "the ladder put to the user once" if pv.get("relaxation") else "")
+                  + (f". The proof leaned on: {', '.join(pv['core'])}" if pv.get("core") else "") + "."]
+                 if pv.get("status") in PLANNER_PROOF else
+                 ["", f"**Not modelled by the planner:** {pv['na']}"] if pv.get("na") else [])
+        return blockers_lines(TT) + proof + ["", "**No change the board can name closes it.** With every term above moved "
                 f"at once the count left {c['left']} net(s) open: {key} does not fit this placement and stack-up as "
                 "they stand. No routing term is left to ask for: what moves next is the design's -- a part out of the "
                 "group's field, a layer, a net -- and the user's, with the ceiling's evidence above "
@@ -1713,7 +1798,8 @@ def cmd_wall(board_dir, key, blocks, changes, blocking=False):
         second = n_wall >= 2
         title = (f"WALL {key}" + (f", the {ordinal(n_wall)}" if second else "") + f": {head}")
         if TT and not TT["closing"]:                      # a ceiling the window cut (null) proves no misfit
-            title = title.replace(": ", " -- DOES NOT FIT: " if TT["ceiling"]["closes"] is False else
+            title = title.replace(": ", (" -- THE PLANNER'S PLAN DID NOT LAY: " if (TT.get("planner") or {}).get(
+                "status") == "PLAN" else " -- DOES NOT FIT: ") if TT["ceiling"]["closes"] is False else
                                   " -- NO ANSWER IN ITS WINDOW: ", 1)
         # the layers the epoch's rounds could use, and the board's others: a layer no round opened
         # is the change nobody priced (board1 R_PMIC, 2026-11-23: two walls on three layers, with
