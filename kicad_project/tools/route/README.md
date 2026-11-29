@@ -209,6 +209,16 @@ CSI_D0_P at the edge). A point inside another relaxed region (another such area,
 clearance rule names) is that region's. Proof: `python3 tools/route/test_areaclear.py` (a 45-degree
 breach, a pair broken and opened at the edge, a pair broken and not opened, pairs, a via and a pad).
 
+- **A POUR beside such a segment is held to the area's number too, and its own clearance does not
+  help.** A custom rule outranks a zone's local clearance in KiCad, so a rail fill drawn at 0.1016 next
+  to a DRAM line that crosses U1_FIRST_MM / DRAM_CHANNEL's edge stops 0.1016 from it over the line's
+  whole length, and raising the zone's clearance to the class's 0.2032 moved nothing (the same 12
+  rows). Cut the zone instead: each flagged segment's shape, inflated by its class clearance + 0.02,
+  subtracted from the outline (`TransformShapeToPolygon` then `BooleanSubtract`); match nets by their
+  short name -- pcbnew's `GetNetname()` carries the sheet path (`/DRAM_DMI1_B`), `check` prints it
+  without. TRAP: board1 R_IN5 (2026-11-29): +1V8's In5 pour, 12 `RULE area clear` rows on 8 DRAM
+  segments; check 3 PASS after the cut.
+
 - **`areaclear.py` reads the pair rules whole, and a gate that does not read them fails every
   legal pair.** TRAP (board1 R1, 2026-11-27): it read a pair rule only as `A.NetName == 'X' &&
   B.NetName == 'Y'`, so a bus's own-lines rule (an OR group of names a side, a layer clause) and
