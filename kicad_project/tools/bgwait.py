@@ -841,7 +841,7 @@ def budget_gate(a):
     jid = f"{a.name}@{int(time.time())}"
     tok = B.gate(bdir, name, nets, kind="count" if a.count else "terms" if a.terms else "job", matched=matched,
                  label=("gate " if a.gate else "") + f"{a.name}: " + " ".join(a.cmd)[:140], jid=jid,
-                 is_gate=bool(a.gate))
+                 is_gate=bool(a.gate), argv=list(a.cmd))
     if not tok:
         return None                                          # a board with no budget (a fixture)
     return dict(tok.detach(), jid=jid, count=bool(a.count), terms=bool(a.terms))

@@ -233,6 +233,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import sys
 import time
@@ -464,18 +465,79 @@ def alive(pid):
 COPPER_ONLY = ("apply", "rip", "audit", "status")
 
 
-def copper_only(e):
-    """A job whose one command is `route.py apply|rip|audit|status` (its label, as bgwait writes it:
-    '[gate ]NAME: CMD'): it writes or reads proven copper and searches nothing.  A compound command
-    or a script is not one -- what it runs is not known here."""
+LABEL_CMD = 140                                          # bgwait cuts a label's command here (its record keeps it whole)
+
+
+def _job_argv(e):
+    """A job's whole command as argv: the event's own `argv` (bgwait writes it), else its label's command
+    ('[gate ]NAME: CMD') when the label holds it whole, else bgwait's own record of that job (matched by
+    jid and event id).  None when it is not known whole -- a cut label hides what ran after the cut."""
+    if isinstance(e.get("argv"), list):
+        return [str(x) for x in e["argv"]]
     lab = e.get("label") or ""
     cmd = lab.split(": ", 1)[1] if ": " in lab else lab
-    if any(c in cmd for c in ("&&", "||", ";", "|", "`", "$(")):
+    if len(cmd) < LABEL_CMD:
+        try:
+            return shlex.split(cmd)
+        except ValueError:
+            return None
+    jid = e.get("jid") or ""
+    for p in sorted((KP / "bgwait.tmp").glob(f"*/{jid.rsplit('@', 1)[0]}.json")) if "@" in jid else []:
+        try:
+            rec = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        b = rec.get("budget") or {}
+        if b.get("jid") == jid and b.get("event") == e.get("id") and isinstance(rec.get("cmd"), list):
+            return [str(x) for x in rec["cmd"]]
+    return None
+
+
+def _parts(argv):
+    """The commands an argv runs, each a word list: itself, or a `bash -c` script split at && || ;.
+    None when anything else is in the script (a pipe, a redirect, a subshell, a substitution)."""
+    if len(argv) >= 3 and os.path.basename(argv[0]) in ("bash", "sh") and argv[1] == "-c":
+        lx = shlex.shlex(" ".join(argv[2:]), posix=True, punctuation_chars=True)
+        lx.whitespace_split = True
+        try:
+            toks = list(lx)
+        except ValueError:
+            return None
+        parts, cur = [], []
+        for t in toks:
+            if t in ("&&", "||", ";"):
+                parts.append(cur)
+                cur = []
+            elif set(t) <= set("&|;<>()"):
+                return None
+            else:
+                cur.append(t)
+        parts.append(cur)
+    else:
+        if any(w and set(w) <= set("&|;<>()") for w in argv):
+            return None                                  # a shell line in a label, not a bash -c: unknown
+        parts = [list(argv)]
+    if any("`" in w or "$(" in w for p in parts for w in p):
+        return None
+    return parts
+
+
+def copper_only(e):
+    """A job whose every command is `route.py apply|rip|audit|status` -- one, or several chained in a
+    `bash -c` (&& || ;): it writes or reads proven copper and searches nothing, gate or not.  A script,
+    a pipe, any other command, or a command not known whole is not one -- what it runs is not known here.
+    TRAP (board1 R_SMALL, 2026-11-29): `bash -c 'route.py apply && route.py audit'` without --gate was
+    charged round 4 of 3, and the door then refused the group's gates."""
+    argv = _job_argv(e)
+    parts = _parts(argv) if argv else None
+    if not parts:
         return False
-    w = cmd.split()
-    while w and (w[0].endswith("kpy") or os.path.basename(w[0]).startswith("python")):
-        w = w[1:]
-    return len(w) >= 2 and os.path.basename(w[0]) == "route.py" and w[1] in COPPER_ONLY
+    for w in parts:
+        while w and (w[0].endswith("kpy") or os.path.basename(w[0]).startswith("python")):
+            w = w[1:]
+        if not (len(w) >= 2 and os.path.basename(w[0]) == "route.py" and w[1] in COPPER_ONLY):
+            return False
+    return True
 
 
 def cost(e, now):
@@ -561,9 +623,9 @@ def tally(g, now=None):
                 rounds, checks = rounds + math.ceil((n - f) / RACE), 0
             elif f or v:
                 pass                                     # all it did ended before it began: no round
-            elif e.get("gate") and (s <= GATE_S or copper_only(e)):
-                pass                                     # a gate: it checked the board and searched nothing
-                #                                          (an apply / rip / audit: whatever its length)
+            elif (e.get("gate") and s <= GATE_S) or copper_only(e):
+                pass                                     # a gate: it checked the board and searched nothing;
+                #                                          an apply / rip / audit: whatever its length, gate or not
             elif not in_checks.get(e.get("jid")):
                 rounds, checks = rounds + 1, 0
         else:
@@ -761,6 +823,8 @@ def close(hb, key, eid, seconds, result=None, ok=None, pending=None, **facts):
                 e["gate_over"] = f"ran {dur(e['s'])}, over the gate's {dur(GATE_S)}: a round"
             print(f"budget: {key} -- gate job: " + (e.get("gate_over") or
                   f"{dur(e['s'])}, no round (a router run or race inside it is counted on its own)"))
+        elif e["kind"] == "job" and copper_only(e):
+            print(f"budget: {key} -- copper-only job (route.py apply/rip/audit/status): {dur(e['s'])}, no round")
         if e.get("free") and e["kind"] == "check":
             print(f"budget: {key} -- this check was refused as stale and checked nothing: on the record, no round for it")
         elif e.get("free"):
@@ -771,7 +835,7 @@ def close(hb, key, eid, seconds, result=None, ok=None, pending=None, **facts):
 
 
 def gate(board_dir, name, nets=None, kind="run", matched=False, limit=None, label="", variants=1, jid=None,
-         is_gate=False):
+         is_gate=False, argv=None):
     """Count one thing against its group, or refuse it (exit 76).  -> a Token (false on a board
     with no budget).  kind: run (the router), race, check, job, count, worker, before (`variants`
     rounds that were run before the ledger existed).  is_gate (a job only): it checks and searches
@@ -873,6 +937,8 @@ def gate(board_dir, name, nets=None, kind="run", matched=False, limit=None, labe
             e["jid"] = jid
             if is_gate:
                 e["gate"] = True
+            if argv:
+                e["argv"] = [str(x) for x in argv]        # whole: the label is cut at LABEL_CMD (copper_only)
             if t["left_rounds"] <= 0 and not is_gate:
                 live = [x for x in g["events"] if x.get("epoch", 1) == ep and x["kind"] == "job" and not x.get("gate")
                         and x.get("s") is None and now - x["t"] < float(x.get("limit") or DEAD_S)]

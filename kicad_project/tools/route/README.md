@@ -2847,13 +2847,14 @@ where the hours went. What would have saved them:
   them and route both together. netgroup's reach table runs only inside a charged round, so one shut-in
   end spends the round at iteration 1. Pre-check each net alone (shut ends 0) before the round; a spent
   group does that as a `--terms` job, at no round (board1 R1 epoch 16: 2 rounds, 61 s, nothing closed).
-- **An apply is charged no round only as a `--gate` job of ONE command: `bgwait.py run --group G --gate --
-  tools/kpy tools/route/route.py apply ...`, then the audit as its own `--gate` job.** budget.tally frees a
-  job only when it is a gate (`--gate`) and either short or copper_only -- ONE command that is route.py
-  apply|rip|audit|status. A job without `--gate`, or a compound one (`bash -c 'apply && audit'`, `;`, a pipe),
-  is a round; past the allowance (`4 of 3`) the group's door then refuses every `--group` job, its gates and
-  a lay's checks included. TRAP: board1 R_SMALL (2026-11-29): an apply charged as round 4 of 3, and the
-  next gate refused (exit 76).
+- **A job that only lays or reads proven copper is no round, gate or not:** budget.copper_only frees a
+  job whose every command is `route.py apply|rip|audit|status` -- one, or several chained in a `bash -c`
+  (`&&`, `||`, `;`). A pipe, a redirect, a substitution, a script or any other command in it makes it a
+  round. bgwait writes the job's whole argv into the ledger (`argv`); an older event whose label was cut
+  at 140 characters is read from bgwait's own record of that job, matched by jid and event id, and is a
+  round when that record is gone. TRAP: board1 R_SMALL (2026-11-29): `bash -c 'apply && audit'` without
+  --gate was charged round 4 of 3, and the door then refused the group's gates (exit 76); the fix
+  re-tallied it to 3 of 3 (R_IN5 2 -> 0, R6 2 -> 1).
 - **One round is ONE `bgwait.py run --group G` job.** Runs in flight together count as one round only inside
   one job (xargs -P, up to RACE). Separate `run` calls are separate rounds: the second is admitted past the budget
   with a warning, and its tally then gets the FIRST job's router refused (board1 R1 r201, 2026-11-26: a user-granted

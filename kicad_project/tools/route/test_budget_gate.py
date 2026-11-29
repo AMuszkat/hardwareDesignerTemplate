@@ -86,7 +86,47 @@ class GateJob(unittest.TestCase):
             self.assertEqual(self.rounds(f), 1, lab)              # a compound, a script, a long check: a round
         g = dict(e)
         g.pop("gate")
-        self.assertEqual(self.rounds(g), 1)                       # not a gate: as before
+        self.assertEqual(self.rounds(g), 0)                       # not a gate: copper only all the same
+
+    def test_compound_copper_only_job_is_no_round(self):
+        """board1 R_SMALL, 2026-11-29: `bash -c 'apply && audit'` without --gate was charged round 4 of 3."""
+        ok = ["bash", "-c", "tools/kpy tools/route/route.py apply --board board1 routing/R.json && "
+              "tools/kpy tools/route/route.py audit --board board1 --findings"]
+        e = dict(job(1, 168.3), argv=ok)
+        self.assertEqual(self.rounds(e), 0)
+        for bad in (["bash", "-c", "tools/kpy tools/route/route.py apply a.json && tools/kpy tools/route/netgroup.py b"],
+                    ["bash", "-c", "tools/kpy tools/route/route.py audit | tee x"],
+                    ["bash", "-c", "cd x && tools/kpy tools/route/route.py apply a.json"],
+                    ["bash", "-c", "tools/kpy tools/route/route.py apply $(ls *.json)"],
+                    ["bash", "run.sh"], ["tools/kpy", "tools/route/route.py", "check", "a.json"]):
+            self.assertEqual(self.rounds(dict(job(1, 168.3), argv=bad)), 1, bad)
+
+    def test_a_cut_label_is_read_from_bgwaits_record(self):
+        cmd = ["bash", "-c", "tools/kpy tools/route/route.py apply --board board1 board1_module/routing/R_SMALL.json"
+               " && tools/kpy tools/route/route.py audit --board board1 --findings"]
+        lab = "b1_rsmall_apply: " + " ".join(cmd)[:B.LABEL_CMD]
+        e = dict(job(18, 168.3), label=lab, jid="b1_rsmall_apply@1795957948")
+        old = B.KP
+        with tempfile.TemporaryDirectory() as d:
+            try:
+                B.KP = Path(d)
+                self.assertEqual(self.rounds(e), 1)               # cut, and no record: not known whole
+                p = Path(d) / "bgwait.tmp" / "board1"
+                p.mkdir(parents=True)
+                rec = dict(name="b1_rsmall_apply", cmd=cmd, budget=dict(key="G", event=18, jid=e["jid"]))
+                (p / "b1_rsmall_apply.json").write_text(json.dumps(rec))
+                self.assertEqual(self.rounds(e), 0)
+                (p / "b1_rsmall_apply.json").write_text(json.dumps(dict(rec, budget=dict(rec["budget"], event=7))))
+                self.assertEqual(self.rounds(e), 1)               # another job of that name: not this one's record
+                bad = dict(rec, cmd=cmd[:2] + [cmd[2] + " && tools/kpy tools/route/netgroup.py s.json"])
+                (p / "b1_rsmall_apply.json").write_text(json.dumps(bad))
+                self.assertEqual(self.rounds(e), 1)               # what the cut hid was a router run
+            finally:
+                B.KP = old
+
+    def test_gate_writes_the_whole_argv(self):
+        e = dict(job(1, 60.0), label="x: " + "y" * 200, argv=["tools/kpy", "tools/route/route.py", "rip", "a.json"])
+        self.assertTrue(B.copper_only(e))
 
     def test_apply_gate_with_a_race_inside_is_counted(self):
         e = job(1, 600.0, gate=True)
