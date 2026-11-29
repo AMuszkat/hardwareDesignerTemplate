@@ -1084,6 +1084,19 @@ its docstring. What the spec has to be told:
   `"to": [REF, PAD]`). A field's lands are obstacles to every net, its own included, unless the spec says
   which pad is the net's; a bare `"src"` on the land reads "reaches 1 cell -- walled in" (board 1's R2:
   eMMC D0 / D2 out of U300's row A).
+- **A bare ball in a field shut on its land's layer is BLOCKED SOURCE before any search, `src_pad` or
+  not: lay its escape first.** A field whose `"open"` leaves out the top layer, with no new via in its box,
+  leaves a bare ball one cell. An in-pad `extra_via` does not help: it is fixed copper, not the net's
+  source, which stays on the spec's `layer`; and at the ball pitch it breaks `via_sep`. Lay the ball's
+  fan-out exit (the fan-out plan's `"exit": "top"` lane or `"site"` via) as its own small plan, checked
+  and applied, and start the net from that copper (`src` its end, `layer` the list). TRAP: board 1
+  R_U1W (2026-11-29): four west-edge balls blocked two rounds of six variants each.
+  Prove it first: one variant alone is a pre-check, not a round of six.
+  **And the goal end after it:** netgroup's pre-check names a source block first and a goal block
+  only once the source opens -- each a round of six that never negotiates. Before a round, check every
+  end of every net (both legs) on the base the round runs on. TRAP: board 1 R_U1W round 4
+  (2026-11-29): the escapes laid, all six variants BLOCKED GOAL WL_NDISABLE at its pull-up R35.1,
+  walled on B.Cu by two other groups' rails, and the group was spent.
 - **A field whose courtyard is far larger than its ball array takes `"box"`** (the array + about 0.35).
   Inside the field box the escape is modelled thin and written thin. Without it the whole run inside the
   courtyard came out at the neck width: 9.3 mm against #39's 4 mm cap on board 1's eMMC, whose
