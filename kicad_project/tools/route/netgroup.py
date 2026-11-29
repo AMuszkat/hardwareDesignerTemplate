@@ -1172,8 +1172,8 @@ def main():
     G.block(["via"], vband)
     for r in S.get("block", []):
         G.mark(f"the spec's \"block\" rectangle {list(r['rect'])}")
-        G.block(r.get("layers", LAYERS), G.rect(*r["rect"]))
-        if r.get("vias", True):
+        G.block([l for l in r.get("layers", LAYERS) if l in LAYERS], G.rect(*r["rect"]))   # a layer the run
+        if r.get("vias", True):                                       # does not route is no wall (exit lanes too)
             G.block(["via"], G.rect(*r["rect"], maze.VIA_R))
     if S.get("exit_lanes"):                           # opt-in: the lanes route.py check's exitlane gate keeps
         import exitlane
