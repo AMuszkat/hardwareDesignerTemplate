@@ -2847,11 +2847,13 @@ where the hours went. What would have saved them:
   them and route both together. netgroup's reach table runs only inside a charged round, so one shut-in
   end spends the round at iteration 1. Pre-check each net alone (shut ends 0) before the round; a spent
   group does that as a `--terms` job, at no round (board1 R1 epoch 16: 2 rounds, 61 s, nothing closed).
-- **An apply is charged no round only ALONE: `bgwait.py run --group G -- tools/kpy tools/route/route.py apply ...`,
-  then the audit as its own job.** budget.copper_only frees a job whose ONE command is route.py
-  apply|rip|audit|status; a compound command (`bash -c 'apply && audit'`, `;`, a pipe) is unknown to it and
-  is a round -- past a spent budget it is admitted with a warning and the ledger shows `round 4 of 3`.
-  TRAP: board1 R_SMALL and R_IN5b (2026-11-29): two applies charged as rounds, nothing routed.
+- **An apply is charged no round only as a `--gate` job of ONE command: `bgwait.py run --group G --gate --
+  tools/kpy tools/route/route.py apply ...`, then the audit as its own `--gate` job.** budget.tally frees a
+  job only when it is a gate (`--gate`) and either short or copper_only -- ONE command that is route.py
+  apply|rip|audit|status. A job without `--gate`, or a compound one (`bash -c 'apply && audit'`, `;`, a pipe),
+  is a round; past the allowance (`4 of 3`) the group's door then refuses every `--group` job, its gates and
+  a lay's checks included. TRAP: board1 R_SMALL (2026-11-29): an apply charged as round 4 of 3, and the
+  next gate refused (exit 76).
 - **One round is ONE `bgwait.py run --group G` job.** Runs in flight together count as one round only inside
   one job (xargs -P, up to RACE). Separate `run` calls are separate rounds: the second is admitted past the budget
   with a warning, and its tally then gets the FIRST job's router refused (board1 R1 r201, 2026-11-26: a user-granted
