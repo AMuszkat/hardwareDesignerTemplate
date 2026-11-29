@@ -2733,6 +2733,23 @@ must move together. Run it before the first router round of a bus and after ever
   PLAN is a lead, laid as a row (`"lead": "the planner's plan"`) and named (`"planner_counted"`) --
   if it does not lay, the wall is THE PLANNER'S PLAN DID NOT LAY and concept adds the missing
   constraint; UNKNOWN is no answer. A group it cannot model says why: `"planner": {"n/a": "..."}`.
+- **Build the input as tight as the router's world before you trust a PLAN.** TRAP: board1 R1ca215
+  (2026-11-29). The first input had a 0.2 mm pitch (a 0.1 mm track's) where SE_50 needs 0.3048 off the
+  fields, and no cuts. It gave a PLAN that put four In7 lines into a three-lane street of U500's, and
+  the router plateaued on exactly that street.
+
+  The way round: take the pitch from the net class (each field's figure inside it). Put a cut with
+  per-layer lane counts at every station where fixed copper or a bare hole narrows a layer, counted
+  from the router's own world (`dumpworld`). Then validate both ways: today's copper must be feasible,
+  and the plan that failed must now be infeasible.
+
+  Three more traps:
+  - **Stations outside the field edges.** Only a station between the two field edges is counted, so
+    a bottleneck inside a field (U500's first via column) stays invisible until `parts.*.edge` is
+    moved onto it.
+  - **Keys on a window's boundary.** Keys are rounded to 1 µm, so a key exactly on a capacity
+    window's boundary drops out of it. Snap keys inside and widen the window by half a scan step.
+  - **`ortools`.** Run with `tools/.venv/bin/python`; system python has no ortools.
 - Tests: `python3 tools/route/test_chanplan.py` (15 synthetic buses, under a second).
 
 ## A bus between two BGAs: test cheaply, use the cores, prove the chain whole (board1's U1-U500 DRAM)
