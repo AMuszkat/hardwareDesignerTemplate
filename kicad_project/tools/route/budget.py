@@ -1263,12 +1263,44 @@ def read_terms(hb, key, since=0.0):
         errs += perrs
     own = [p for g in declared(hb) if g["id"] == key for p in g.get("nets", [])]
     errs += crossing_rows(terms, rows, own, hb)
+    errs += owed_rows(rows, own)
     if errs:
         return None, errs
     rows.sort(key=lambda r: r is not ceiling)             # the ceiling first, the rest as written
     closing = sorted((r for r in rows if r["closes"] is True), key=lambda r: rank(r["moved"]))
     return dict(D, terms=terms, rows=rows, ceiling=ceiling, closing=closing, path=str(rel), planner=pv,
                 sha=hashlib.sha256(raw).hexdigest()[:12]), []
+
+
+def owed_rows(rows, own=None):
+    """A ROW WHOSE EVERY NET LEFT IS ANOTHER GROUP'S IS NO WALL.  When the router's last overlap in a row
+    that negotiated ("contested") holds none of the group's own nets (`own`: its routing/groups.json
+    patterns), every net of the group routed there: the group FITS.  What is left is another group's copper
+    the row re-laid, and that is an ORDER between groups, never a term: lay the group's own nets from the
+    cheapest such row (its plan through route.py check), the other nets it could not re-lay ripped and OWED
+    to their own groups -- each reopened and re-routed end to end there, on its own budget, with this group's
+    laid copper fixed for it.  A re-lay leg that stops the run (BLOCKED, NO SOLUTION) is dropped from the run
+    and owed the same way, so the group's own nets are counted.  (board1 R_SMALL, Q152, 2026-11-29: DOES NOT
+    FIT with every R_SMALL rail routed in two ceilings; the five nets left were J1 signals of other groups,
+    and five cheaper rows never negotiated because one such leg, AUD_BCLK's, was BLOCKED GOAL.)  -> errors."""
+    if not own:
+        return []
+    pats = [re.compile(p) for p in own]
+    errs = []
+    for i, r in enumerate(rows):
+        con = r.get("contested")
+        if r["closes"] is not False or r.get("never_negotiated") is True or not (isinstance(con, list) and con):
+            continue
+        if any(p.search(short(str(n))) for n in con for p in pats):
+            continue
+        name = f"row {i + 1} ({' + '.join(r['moved']) or 'no term'})"
+        errs.append(f"{name}: every net it left ({', '.join(map(str, con))}) is another group's -- the group's own "
+                    f"nets all route there: NO WALL. The group fits; the rest is an order between groups. Lay the "
+                    f"group from the cheapest such row (its plan through route.py check), those nets ripped and "
+                    f"OWED to their own groups (each reopened, re-routed end to end there, this group's copper "
+                    f"fixed for it); a re-lay leg that stops a run is dropped from it and owed, so the cheaper "
+                    f"rows are counted")
+    return errs
 
 
 _PRECHECK = re.compile(r"BLOCKED (SOURCE|GOAL)|nothing was negotiated|NO SOLUTION")

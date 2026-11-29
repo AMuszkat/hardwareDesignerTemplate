@@ -2272,6 +2272,14 @@ has moved. `budget.py`'s docstring is the manual; in short:
   GPIO19's B.Cu track beside J1.26 -- another group's copper in no term -- passed because a part entry was
   skipped and "J1.24" in a swap term read as J1 moved; and the one net left, GPIO26, had been cut by the
   ceiling's own in-pad via (count the row without a term's side cut before calling it a wall).
+- **A row whose every net left is another group's is no wall** (`budget.py`, `owed_rows`): when a row that
+  negotiated leaves only other groups' nets contested (routing/groups.json), the group's own nets all route
+  -- the group fits, and the rest is an order between groups. Lay the group from the cheapest such row, the
+  nets it could not re-lay ripped and owed to their own groups (each reopened and re-routed end to end
+  there, this group's copper fixed for it); a re-lay leg that stops a run (BLOCKED, NO SOLUTION) is dropped
+  from it and owed, so the cheaper rows are counted. TRAP (board1 R_SMALL, Q152, 2026-11-29): DOES NOT FIT
+  with every R_SMALL rail routed in two ceilings, the five nets left J1 signals of other groups, and five
+  cheaper rows never negotiated because AUD_BCLK's re-lay leg was BLOCKED GOAL.
 - **A clear site is one the hop can REACH, not one inside a radius.** Before a hand-lay or a lead
   that moves the group's own via is briefed, count the sites with every knot net's partial freed and
   trace each hop from its net's copper to the site on the hop layer; a site the holder needs is not

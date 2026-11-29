@@ -252,6 +252,9 @@ class TermsTable(unittest.TestCase):
             TT, errs = B.read_terms(hb, "G")
             self.assertFalse(any("X1 x X2" in e for e in errs), errs)
             self.assertTrue(any("A x X1" in e for e in errs), errs)     # one of the group's own: still counted
+            # every net the ceiling left is another group's: the group fits, no wall (board1 R_SMALL, Q152)
+            self.assertTrue(any(e.startswith("row 1 ") and "NO WALL" in e for e in errs), errs)
+            self.assertFalse(any(e.startswith("row 2 ") and "NO WALL" in e for e in errs), errs)
 
     def test_a_row_that_does_not_close_names_what_it_left(self):
         rows = [dict(moved=["T1", "T2", "T3"], closes=False, left=2, contested=[])]
