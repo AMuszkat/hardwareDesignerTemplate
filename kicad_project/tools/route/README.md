@@ -2524,6 +2524,13 @@ has moved. `budget.py`'s docstring is the manual; in short:
   round a job with neither run nor check costs. MISSING (board1, 2026-11-23): R_PMIC's one granted round
   ended in 41 s on two walled-in sources and NORTHGAP's on a spec defect; both were charged, and both
   groups went back to the user as a second wall with nothing measured.
+- **A run the set-up stopped is no run at all** (budget.py `setup_only`, `SETUP_S` = 120 s): its first note
+  still stands -- no pre-check reached -- so it searched nothing. It takes no round and none of `FREE`, and
+  a job of 300 s or less whose only runs were such stops is no round either. A BLOCKED pre-check is not
+  one (it searched). And `netgroup.py --only` refuses a name the spec's nets do not hold, by full or short
+  name, before the ledger records anything. TRAP (board1 R_U1Wd, 2026-11-29): 21 alone-net pre-checks,
+  `--only` by short name and the spec keyed by full name, passed the gate and crashed in set-up (`max()` of
+  no nets), 8 s each -- charged 3 rounds, R_U1W 1 of 4 to 4 of 4, spent.
 - **The wall's `Layers:` line.** Every router run records the copper layers its spec opened and the board's
   others; `route.py wall` prints both. A layer no round opened needs its reason -- the handoff row that
   closes it to the group -- or it is a `layer:` change, and the cheapest one to count before the wall goes

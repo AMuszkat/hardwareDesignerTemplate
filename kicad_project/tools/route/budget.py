@@ -254,6 +254,8 @@ LAY_CHECKS = 3               # checks a spent group gets to LAY a closing row th
 RACE = 6                     # variants, or runs in flight together, that are one round
 DEAD_S = 600                 # charged for a run that died without a word (killed -9)
 FREE = 3                     # runs an epoch that ended before any negotiation and cost no round
+SETUP_S = 120                # a run the set-up stopped within this searched nothing: no run at all (setup_only)
+SETUP = "ended before any negotiation (the set-up stopped it"   # netgroup.py's note until its pre-check
 UNGROUPED_S = 60             # a background job of no group shorter than this is not worth a line
 GATE_S = 300                 # a --gate job that ends within this, running no router or race, costs no round
 EXIT = 76                    # BUDGET SPENT
@@ -525,6 +527,17 @@ def _parts(argv):
     return parts
 
 
+def setup_only(e):
+    """A router run that ended in its set-up -- before its reachability pre-check, within SETUP_S: netgroup.py's
+    first note still stands (SETUP), so it searched nothing (a spec it refused, a crash, a kill in set-up).  It is
+    on the record, its time counted, and it is no run: no round, and none of the epoch's FREE.  A pre-check that
+    BLOCKED a leg is not one -- it searched, and stays a FREE run.  TRAP (board1 R_U1Wd, 2026-11-29): 21 alone-net
+    pre-checks crashed in set-up, 8 s each (--only by short name, the spec keyed by full name: max() of no nets),
+    and were charged 3 rounds -- R_U1W 1 of 4 to 4 of 4, spent, for 3 minutes that searched nothing."""
+    return (e.get("kind") == "run" and bool(e.get("free")) and str(e.get("result") or "").startswith(SETUP)
+            and float(e.get("s") or 0) <= SETUP_S)
+
+
 def copper_only(e):
     """A job whose every command is `route.py apply|rip|audit|status` -- one, or several chained in a
     `bash -c` (&& || ;): it writes or reads proven copper and searches nothing, gate or not.  A script,
@@ -577,8 +590,13 @@ def tally(g, now=None):
     ep = g.get("epoch", 1)
     ev = [e for e in g.get("events", []) if e.get("epoch", 1) == ep]
     in_runs, in_checks, in_free, in_void = {}, {}, {}, {}    # what the route tools did inside a bgwait --group job
+    in_setup = {}                                        # router runs the set-up stopped (setup_only)
     for e in ev:
         j = e.get("job")
+        if setup_only(e):
+            if j:
+                in_setup[j] = in_setup.get(j, 0) + 1
+            continue                                     # it crashed in set-up: it searched nothing, no run at all
         if j and e["kind"] in ("run", "race"):
             in_runs[j] = in_runs.get(j, 0) + int(e.get("variants", 1))
             if e.get("free") and e["kind"] == "run":
@@ -624,7 +642,7 @@ def tally(g, now=None):
             free += v
             if n - f > 0:
                 rounds, checks = rounds + math.ceil((n - f) / RACE), 0
-            elif f or v:
+            elif f or v or (in_setup.get(e.get("jid")) and s <= GATE_S):
                 pass                                     # all it did ended before it began: no round
             elif (e.get("gate") and s <= GATE_S) or copper_only(e):
                 pass                                     # a gate: it checked the board and searched nothing;
@@ -650,7 +668,7 @@ def tally(g, now=None):
                     rounds, checks = rounds + 1, 1
                 else:
                     checks += 1
-            elif e.get("round") and not e.get("job"):
+            elif e.get("round") and not e.get("job") and not setup_only(e):
                 if e.get("free") and e.get("members", 1) == 1 and free < FREE:
                     free += 1                            # it measured nothing: its time counts, its round does not
                 else:

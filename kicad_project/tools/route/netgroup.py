@@ -487,6 +487,14 @@ def main():
     # The group's budget, BEFORE anything is retired or routed: a spent group is refused here
     # (exit 76, budget.py), and --timeout never runs past what the group has left.
     only_ = {n.strip() for n in a.only.split(",") if n.strip()}
+    # An --only name the spec's nets do not hold (by full or short name) is refused HERE, before
+    # the ledger records a run.  TRAP (board1 R_U1Wd, 2026-11-29): a spec keyed by full name and
+    # --only by short name passed the gate, then crashed in set-up (max() of no nets) -- 21
+    # alone-net pre-checks, 8 s each, charged 3 rounds.
+    miss = sorted(o for o in only_ if not any(o == n or o == budget.short(n) for n in S["nets"]))
+    if miss:
+        sys.exit(f"{spec_path.name}: --only names {miss}, which are not among the spec's nets "
+                 f"({', '.join(sorted(budget.short(n) for n in S['nets']))}) -- nothing was run")
     tok = budget.gate(a.board, S.get("group") or spec_path.stem,
                       [n for n in S["nets"] if not only_ or budget.short(n) in only_ or n in only_],
                       kind="run", matched=bool(S.get("matched")), limit=a.timeout,
@@ -552,7 +560,7 @@ def main():
         s = str(n)
         full.setdefault(s.rsplit("/", 1)[-1], s)
         leaves[s.rsplit("/", 1)[-1]].append(s)
-    nets = [n for n in S["nets"] if not a.only or n in a.only.split(",")]
+    nets = [n for n in S["nets"] if not only_ or n in only_ or budget.short(n) in only_]   # the gate's rule
     for n in nets:
         if n not in full:
             sys.exit(f"{n}: no such net on the board")
