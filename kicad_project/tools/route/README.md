@@ -129,6 +129,7 @@ typed, else inside the board folder (`routing/R1.json`).
   class clearance, holes by 14_fab's hole gaps, the via-to-pad gap from every OTHER pad), `--pitch` apart, spread from a
   corner; `--count` is the survey (legal centres and how many fit per pad) to run BEFORE a bottom-side part is placed
   under a power pad: board1 found a buck's output capacitor with 0 sites under two straps placed on the other side.
+  `--out` given relative resolves against the BOARD's folder, not the shell's: give it absolute.
   `stitch.py --only-pads` remains the tool for ONE via beside a small pad on a link.  SWIG hands out a new wrapper per
   call: compare pads by reference, number and position, never with `is` (the first run found 0 sites everywhere --
   each pad forbade itself).
@@ -2542,6 +2543,10 @@ either session goes through it -- but the router is where the waiting happens:
   `--gate` a job that only checks (DRC, preflight, dry run): its time, no round, up to 5 minutes.
   A job of no group still runs, and is listed by `route.py budget` as time outside every group: a
   what-if for one group started without `--group` is the day that produced the budget.
+- **`--group` takes a group the budget already knows.** A delta named for a fix (`R_IN5b`) that is not
+  declared in `routing/groups.json` is refused; run it under the group its nets key to (the plan's
+  `group` names its manifest, the budget charges by nets: `route.py budget routing/X.json` prints
+  which), or declare it first. TRAP: board1 R_IN5b (2026-11-29), a worker's gates.
 - **`run` makes the job a (pid, start time) pair with a recorded exit code.** The command runs detached in
   its own session, stdout and stderr in `<jobs>/NAME.log` (or `--log`), Python unbuffered; a wrapper
   records the exit code in `<jobs>/NAME.json`, so `wait` reports it long after the process is gone. The

@@ -88,6 +88,10 @@ Exceptions to the via rule live in `<board>/routing/vialink_exceptions.json`
 
 - A fix that makes a wedge or a slot is worse than a corner entry: leave the
   site, and write the reason in the report.
+- A net's FIRST track on a layer makes `shape.py` judge that net there, so old via-pair notches of
+  the net on that layer appear as new sites the moment one tie is laid. Close each with a 0/90
+  net-tied waist rectangle between the pair (`polys`), not by moving the tie. TRAP: board1 R_IN5b
+  (2026-11-29): +1V8 ties on In2/In7, three waist rectangles, shape 709 = 709.
 - Moved vias and pushed tracks reshape the pours: judge ground beside and
   islands on the refilled copper, before vs after.
 - Keep via moves short (`--maxmove`): a decoupling via far from its capacitor
