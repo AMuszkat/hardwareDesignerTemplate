@@ -2750,6 +2750,12 @@ must move together. Run it before the first router round of a bus and after ever
   - **Keys on a window's boundary.** Keys are rounded to 1 µm, so a key exactly on a capacity
     window's boundary drops out of it. Snap keys inside and widen the window by half a scan step.
   - **`ortools`.** Run with `tools/.venv/bin/python`; system python has no ortools.
+  - **Pockets of fixed copper.** The model drops every moving net's copper, so a layer can read open
+    where fixed copper actually shuts a via in. Before booking the run, flood every moving net on its
+    planned layer, with every other net fixed. Feed each pocket back into the input, as a dropped
+    layer for that net or a conflict with the fixed net that closes it, and re-solve. Flooding each
+    net alone is too strict: 75 of 88 net/layer pairs came back walled. TRAP: board1 R1ca215b/c
+    (2026-11-29): CKE1_A on In5 and DMI0_A on B.Cu were shut in, and the flood came back 3/5.
 - Tests: `python3 tools/route/test_chanplan.py` (15 synthetic buses, under a second).
 
 ## A bus between two BGAs: test cheaply, use the cores, prove the chain whole (board1's U1-U500 DRAM)
