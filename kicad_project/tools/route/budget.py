@@ -108,6 +108,9 @@ rows of a table that CLOSED on a scratch copy, and the table starts from the loo
   two of them (or each pair in "crossings") are a crossing, and the table carries a "swap" term with
   those "nets" -- their end sites exchanged or re-sited -- in a row of its own (crossing_rows; board1 R1,
   Q139: a crossing that two fan-out sites exchanged closed in 3 min had been asked as ten rule rows).
+  No crossing: a row that never negotiated ("never_negotiated": true, its evidence the run's log showing
+  the pre-check stop) -- its "contested" nets were each shut in alone; nor a pair of which neither net is
+  the group's own (routing/groups.json) -- that is another group's copper, "wall": "other".
   A TABLE WITH NO CLOSING ROW SAYS WHAT STOPS ITS CEILING: that row carries "blocked_by": [{"what":
   "pad C12.1 over the lane end (3.2, 4.1)", "part": "C12"}, {"what": "the via site reserved
   at (1.0, 2.0)", "part": null}], as measured, and every part named there is moved by a term
@@ -1258,7 +1261,8 @@ def read_terms(hb, key, since=0.0):
     if ceiling is not None and ceiling["closes"] is False and not any(r["closes"] is True for r in rows):
         pv, perrs = planner_verdict(ceiling, rows, hb, since)
         errs += perrs
-    errs += crossing_rows(terms, rows)
+    own = [p for g in declared(hb) if g["id"] == key for p in g.get("nets", [])]
+    errs += crossing_rows(terms, rows, own, hb)
     if errs:
         return None, errs
     rows.sort(key=lambda r: r is not ceiling)             # the ceiling first, the rest as written
@@ -1267,14 +1271,28 @@ def read_terms(hb, key, since=0.0):
                 sha=hashlib.sha256(raw).hexdigest()[:12]), []
 
 
-def crossing_rows(terms, rows):
+_PRECHECK = re.compile(r"BLOCKED (SOURCE|GOAL)|nothing was negotiated|NO SOLUTION")
+_NEGOTIATED = re.compile(r"iteration \d+: pres ")
+
+
+def crossing_rows(terms, rows, own=None, hb=None):
     """A bind that is a CROSSING is counted at its own ends first.  Every row that does not close names its
     "contested" nets (the router's last overlap); two of them -- or each pair of "crossings": [[a, b], ...] --
     are a crossing, and the table then carries a term {"kind": "swap", "nets": [a, b], "text": "a's and b's end
     sites exchanged or re-sited"} counted in a row of its own.  -> what is missing.  (board1 R1 wall 12, Q139,
     2026-11-26, the third time after Q134 (2) and Q138: ten rows relaxed a handoff rule for a crossing that two
-    U500 fan-out sites exchanged closed in 3 min, the group's own copper.)"""
+    U500 fan-out sites exchanged closed in 3 min, the group's own copper.)
+    TWO THINGS ARE NO CROSSING.  A row whose run never negotiated ("never_negotiated": true -- its evidence
+    shows netgroup's pre-check stop, BLOCKED SOURCE/GOAL or NO SOLUTION, and no negotiated iteration) names in
+    "contested" the nets each shut in on its own: two of them are two walls, not one crossing.  And a pair of
+    which NEITHER net is the group's own (`own`: its routing/groups.json patterns) is another group's copper the
+    ceiling re-lays -- its blocker is "wall": "other" with the term that re-lays it, not a swap of the group's
+    sites.  (board1 R_SMALL, 2026-11-29: the table asked a swap row of two rails each BLOCKED SOURCE, then of
+    GPIO21 x GPIO26 and AUD_BCLK x PDM_DATA1 re-laid by T_RIP, at BUDGET SPENT -- the wall could not be written
+    and no run was allowed.)"""
     errs, pairs = [], set()
+    pats = [re.compile(p) for p in (own or [])]
+    is_own = lambda n: not pats or any(p.search(short(n)) for p in pats)
     for i, r in enumerate(rows):
         if r["closes"] is not False:
             continue
@@ -1284,11 +1302,22 @@ def crossing_rows(terms, rows):
             errs.append(f"{name}: it does not close -- \"contested\": the nets the router left overlapping "
                         f"(netgroup's last `contested:` line); a crossing is counted at its own ends first")
             continue
+        if r.get("never_negotiated") is True:
+            try:
+                txt = (Path(hb) / str(r.get("evidence") or "")).read_text(errors="replace") if hb else ""
+            except OSError:
+                txt = ""
+            if _PRECHECK.search(txt) and not _NEGOTIATED.search(txt):
+                continue
+            errs.append(f"{name}: \"never_negotiated\" -- its evidence does not show it (netgroup's BLOCKED "
+                        f"SOURCE/GOAL or NO SOLUTION line, and no `iteration N: pres` line): give the run's log")
+            continue
         cr = r.get("crossings")
         if isinstance(cr, list) and cr:
             pairs |= {frozenset(map(str, x)) for x in cr if isinstance(x, list) and len(x) == 2}
         elif len(con) == 2:
             pairs.add(frozenset(con))
+    pairs = {pr for pr in pairs if any(is_own(n) for n in pr)}
     for pr in sorted(pairs, key=sorted):
         tids = [t for t, x in terms.items() if x.get("kind") == "swap" and pr <= set(map(str, x.get("nets") or []))]
         if not any(set(r["moved"]) == {t} for t in tids for r in rows):

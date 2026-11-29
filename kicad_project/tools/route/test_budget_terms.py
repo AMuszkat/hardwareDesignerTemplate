@@ -225,6 +225,34 @@ class TermsTable(unittest.TestCase):
         self.assertFalse(any("A x B" in e for e in errs), errs)
         self.assertTrue(any("C x D" in e for e in errs), errs)          # the swap's own crossing is next
 
+    def test_a_run_that_never_negotiated_is_no_crossing(self):
+        # board1 R_SMALL 2026-11-29: two rails each BLOCKED SOURCE were asked as a swap
+        rows = [dict(moved=["T1", "T2", "T3"], closes=False, left=2, contested=["A", "B"],
+                     never_negotiated=True, evidence="tmpWork/terms/ceil.log")]
+        with board(group(job(1, 60.0))) as hb:
+            (hb / "tmpWork/terms").mkdir(parents=True, exist_ok=True)
+            (hb / "tmpWork/terms/ceil.log").write_text("BLOCKED SOURCE: A is shut in\nBLOCKED SOURCE: B\n")
+            table(hb, TERMS3, rows)
+            TT, errs = B.read_terms(hb, "G")
+            self.assertFalse(any("A x B" in e for e in errs), errs)
+            # a claim the log does not bear out is refused
+            (hb / "tmpWork/terms/ceil.log").write_text("iteration 4: pres 2.0, 2 nets overlap\nPLATEAU\n")
+            table(hb, TERMS3, rows)
+            TT, errs = B.read_terms(hb, "G")
+            self.assertTrue(any("never_negotiated" in e for e in errs), errs)
+
+    def test_a_crossing_of_other_groups_nets_is_no_swap(self):
+        # neither net is the group's own (routing/groups.json): another group's copper, "wall": "other"
+        rows = [dict(moved=["T1", "T2", "T3"], closes=False, left=2, contested=["X1", "X2"]),
+                dict(moved=["T1"], closes=False, left=2, contested=["A", "X1"])]
+        with board(group(job(1, 60.0))) as hb:
+            (hb / "routing").mkdir(parents=True, exist_ok=True)
+            (hb / "routing/groups.json").write_text(json.dumps({"groups": [{"id": "G", "nets": ["^A$", "^B$"]}]}))
+            table(hb, TERMS3, rows)
+            TT, errs = B.read_terms(hb, "G")
+            self.assertFalse(any("X1 x X2" in e for e in errs), errs)
+            self.assertTrue(any("A x X1" in e for e in errs), errs)     # one of the group's own: still counted
+
     def test_a_row_that_does_not_close_names_what_it_left(self):
         rows = [dict(moved=["T1", "T2", "T3"], closes=False, left=2, contested=[])]
         TT, errs = self.read(TERMS3, rows)
