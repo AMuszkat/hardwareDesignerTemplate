@@ -2675,6 +2675,58 @@ check, new DRC, rule failures, vias, track length -- and `<race>/race.json` hold
 - A spec whose `"plan"` is an absolute path, or leaves the board folder, is refused: a variant writes only
   into its own copy.
 
+## chanplan.py -- the topology of a bus between two BGAs, proven before routing
+
+`chanplan.py IN.json --out DIR [--time S] [--workers N] [--variant NAME]` decides, exactly and in
+seconds, what a router spends hours to find out: each line's run layer, its two via sites, the lane
+order on every layer, the DQ swaps and a delay lower bound -- or the proven cheapest set of terms that
+must move together. Run it before the first router round of a bus and after every wall.
+- **Input** (JSON, the caller builds it from the board; the docstring holds the schema): `layers`
+  (ps/mm, depth), `parts.a|b` (pad layer, field edge, field box), `cuts` (an x and its free tracks per
+  layer, the caller's count), `sites` (via sites: xy, layers, the field-edge key `exit`, the room
+  they `blocks`), `nets` (pads, sites, layers, package delay), `swap_groups` (slots a group may permute),
+  `windows` (ps bounds, each with its relaxed rows), `conflicts`, `terms` (granted, or a cost), `variants`
+  (a part moved), and a net's `cost` (a layer, a site, a slot) that the baseline minimises: give 1 for
+  every layer, cell or bit a line would leave from today's copper, and the plan is the one nearest the
+  board (feasibility is solved first, then the nearest plan from that one as a hint: an objective alone
+  kept CP-SAT from any first plan in 150 s on board1 R1; `cost_proven_least` says whether it is
+  proven). Nothing about any board is in the tool.
+- **The model** (CP-SAT): one choice per net (direct on the pad layer, or via - run layer - via);
+  a site used once; every `conflicts` entry is an at-most-one GROUP; per cut and layer a capacity; no
+  same-layer inversion between stations; windows on the summed lower bound.
+- **Order keys are real only where the copper is pinned**: at a field edge the piece crosses, or at a
+  cut at the piece's own end. Between, a line may pass either side of another line's via end, so two
+  lines are ordered only over a span with two real stations in common. A straight-line key at every
+  cut calls detour room an inversion (`test_channel_via_end_is_not_an_inversion`).
+- **The loop:** solve with the granted terms only; if that is proven infeasible, a min-cost solve over
+  the priced terms gives the cheapest set that closes it, proven cheapest (the core names the terms the
+  proof leaned on). Each plan is checked (`checks`: the planar escape flow bound at a part and layer,
+  or a command on plan.json); a failure is a no-good cut and the model is solved again.
+- **Exit codes:** 0 PLAN, 1 input error, 2 RELAXED (proven cheapest), 3 NO_RELAXATION (no listed term
+  closes it), 4 UNKNOWN (time limit: NEVER read as infeasible), 5 RELAXED_UNPROVEN, 6 LOOP_LIMIT.
+  `result.json` holds each variant; `plan.json` the plan (pieces, sites, order per cut and layer).
+- **Model a BGA field as a grid, never as named lanes.** A port is (via cell, lane, layer): out of
+  the cell into the column gap beside it, along the gap to a lane (any half row pitch: the ball row
+  between two via rows, or a via row with its cells left empty), then along the lane to the field
+  edge, keyed there by the lane's y. Every route through one (lane, gap) node of a layer is one
+  at-most-one group (two routes there cross or overlap); one via a cell is a group; a route that
+  passes a cell's via is a group with all that cell's ports. Add today's copper as ports too (it may
+  wrap around cells, which the gap-lane ports cannot), and wall every fixed track and via out of the
+  grid. Hand-named lanes with a capacity were wrong both ways on board1 R1 (2026-11-29): the laid
+  CA2_B, up a column gap and west along a ball row, had no lane, so today's copper read infeasible.
+- **What the plan does not prove:** tuning is free (a window bounds the lower bound only), bend and
+  detour length are not in the bound, the ports are the caller's model, and a cut's capacity is the
+  caller's count. A PLAN is the topology to give the router; the router and `route.py check` still
+  close it.
+- **A proof is only as good as the model is a relaxation.** Every constraint must be NECESSARY: a via
+  spacing at or below the real one, a capacity at or above the true count, a conflict only where two
+  routes truly cross. Then INFEASIBLE (exit 2 / 3) is a proof for the copper too, and a PLAN is an
+  optimistic candidate. Validate on the record before trusting it: on board1 R1 (2026-11-29) it
+  matched the CA4_B x CA5_B knot (infeasible with every term) and the laid CA delays over the bound,
+  but found plans for two knots the router had walled (a site exchange, two DQ crossings): those
+  were detour room the router did not find, or a constraint the ports lacked.
+- Tests: `python3 tools/route/test_chanplan.py` (15 synthetic buses, under a second).
+
 ## A bus between two BGAs: test cheaply, use the cores, prove the chain whole (board1's U1-U500 DRAM)
 
 One bus took three questions, four answers and a day with no copper; a measured week of it showed
