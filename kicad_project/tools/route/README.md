@@ -445,6 +445,16 @@ again from it — same UUID, same padstack flags — then reads them back
   the run (board1 R_W300, 2026-11-23).
   `route.py status` then lists only what is on the board. PROOF: the re-run
   applied both groups ("applied R_U1W_nwp2 ... read back and matched").
+- **A fix beside an applied group is a group of its own name, never that
+  group's.** A delta plan (a few rips, a via, a track) that says
+  `"group": "R1"` stops at `R1 is already applied` (exit 3), and `--force`
+  is no way round it: it REPLACES the group, so every track and via R1 owns is
+  removed and only the plan's few items are laid. WAY AROUND: copy the plan
+  into `<board>/routing/<fix>.json` with `"group": "<fix>"` (as `R1d214`,
+  `R1_C34`) and apply that; `apply` re-runs the whole check first.
+  TRAP (board1 R1fix215, 2026-11-29): a worker's checked GND-stitch fix said
+  `"group": "R1"`. PROOF: as `R1fix215` it applied (CHECK PASS, read back and
+  matched; `audit --findings` 13 of 13).
 
 `route.py angles` audits the copper already on the board with the same code
 `check` runs on the scratch copy (the short-diagonal test no longer depends on
