@@ -920,8 +920,10 @@ def gate(board_dir, name, nets=None, kind="run", matched=False, limit=None, labe
             g["events"].append(dict(base, id=len(g["events"]) + 1, s=0, round=True, rounds=max(1, int(variants)),
                                     result="before the ledger: " + label, ok=False))
             return Token(hb, key, None, t["left_seconds"], now)
-        if t["no_more"]:
-            refuse(key, g, t, what)
+        if t["no_more"] and not (kind == "job" and argv and copper_only(dict(argv=list(argv)))):
+            refuse(key, g, t, what)                       # a copper-only job lays or reads a plan check passed: no try
+            #   TRAP (board1 R_SMALLc, 2026-11-29): the round's last check passed the plan, and the door then
+            #   refused its apply -- a spent group could check copper and never lay it
         if kind == "check":                               # on the record at its verdict (close), never at a usage error
             CURRENT = Token(hb, key, None, t["left_seconds"], now, pending=base)
             return CURRENT

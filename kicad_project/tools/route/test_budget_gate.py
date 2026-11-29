@@ -176,6 +176,38 @@ class GateJob(unittest.TestCase):
             self.assertEqual(B.tally(json.loads(B.ledger_path(hb).read_text())["groups"]["G"])["rounds"], 1)
 
 
+class SpentDoor(unittest.TestCase):
+    def test_a_spent_group_still_lays_and_audits(self):
+        """board1 R_SMALLc, 2026-11-29: the round's last check passed the plan; the door refused its apply."""
+        apply_ = ["tools/kpy", "tools/route/route.py", "apply", "--board", "board1", "routing/X.json"]
+        with tempfile.TemporaryDirectory() as d:
+            hb = Path(d)
+            (hb / "routing").mkdir()
+            g = group(job(1, 12.0), job(2, 12.0), job(3, 12.0), tier="A")
+            g["nets"] = ["NET_A"]
+            B.ledger_path(hb).write_text(json.dumps({"groups": {"G": g}, "home": str(hb)}))
+            self.assertTrue(B.tally(g)["no_more"])
+            old = os.environ.get("HW_BUDGET_BOARD")
+            os.environ["HW_BUDGET_BOARD"] = str(hb)
+            try:
+                with contextlib.redirect_stdout(open(os.devnull, "w")), contextlib.redirect_stderr(open(os.devnull, "w")):
+                    tok = B.gate(hb, "G", ["NET_A"], kind="job", label="a", jid="a@1", is_gate=True, argv=apply_)
+                    self.assertTrue(tok)
+                    B.close(tok.home, tok.key, tok.detach()["event"], 200.0, "exit 0", ok=True)
+                    for bad in (["tools/kpy", "tools/route/netgroup.py", "s.json"],
+                                ["tools/kpy", "tools/route/route.py", "check", "--board", "board1", "X.json"], None):
+                        with self.assertRaises(SystemExit) as cm:
+                            B.gate(hb, "G", ["NET_A"], kind="job", label="b", jid="b@1", is_gate=True, argv=bad)
+                        self.assertEqual(cm.exception.code, B.EXIT, bad)
+            finally:
+                if old is None:
+                    os.environ.pop("HW_BUDGET_BOARD", None)
+                else:
+                    os.environ["HW_BUDGET_BOARD"] = old
+            g2 = json.loads(B.ledger_path(hb).read_text())["groups"]["G"]
+            self.assertEqual(B.tally(g2)["rounds"], 3)                # the apply: no round
+
+
 class GatePath(unittest.TestCase):
     def test_gate_writes_the_flag_bgwait_asks_for(self):
         """budget.gate(..., is_gate=True) -- what `bgwait.py run --group G --gate` calls."""

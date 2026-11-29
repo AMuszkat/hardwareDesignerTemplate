@@ -2855,6 +2855,8 @@ where the hours went. What would have saved them:
   round when that record is gone. TRAP: board1 R_SMALL (2026-11-29): `bash -c 'apply && audit'` without
   --gate was charged round 4 of 3, and the door then refused the group's gates (exit 76); the fix
   re-tallied it to 3 of 3 (R_IN5 2 -> 0, R6 2 -> 1).
+  The door admits such a job when the group is spent too: a plan its last check passed is still laid
+  and audited (board1 R_SMALLc, 2026-11-29). A check, a script or a router run is still refused there.
 - **One round is ONE `bgwait.py run --group G` job.** Runs in flight together count as one round only inside
   one job (xargs -P, up to RACE). Separate `run` calls are separate rounds: the second is admitted past the budget
   with a warning, and its tally then gets the FIRST job's router refused (board1 R1 r201, 2026-11-26: a user-granted
