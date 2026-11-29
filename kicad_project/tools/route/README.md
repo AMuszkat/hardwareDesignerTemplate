@@ -2076,6 +2076,12 @@ no site prints what blocks the least-blocked site in its disc (the pad, via, tra
   the ring path farther than pitch / 2 from a via or a through-hole pin of the net, with its length
   and the farthest point. A report quotes those lines; "no legal site within 1.5 mm" is not a
   measurement (board2 RV22.1: four 10-12 mm stretches; a 3 mm `--reach` halved them).
+- **`--only-pads` on a RAIL (not GND) finds almost nothing at the defaults.** 0.6/0.3 vias at 0.2 mm
+  and no `--carve` left nearly every +5V_IN / +3V3 / +1V8 pad of a dense board MISSED; the class's
+  0.5/0.3 via with `--carve` of the plane fills it may cut dropped them. MISSED also lists a pad that
+  already holds a via of its net in the pad (it reads 'no track touches'), so count a pad's own vias
+  before calling it unserved. TRAP: board1 R6pads / R_IN5 (2026-11-29): 190 GND 'missed', most of them
+  served; the rail pass dropped 10 of ~110 pads until 0.5/0.3 + --carve.
 - **Starved spokes** (DRC `starved_thermal`): a THT pin left one spoke into the pour, or spokes into a
   pocket with nothing else, between tracks. There is no via site, so a zone `holes` entry round the pin
   and its pocket removes the pour there; the pin reaches the net on the other layers. Each hole changes
@@ -2113,6 +2119,12 @@ has moved. `budget.py`'s docstring is the manual; in short:
 - **Which group a run belongs to is decided by its nets, not its name**: `routing/groups.json`'s entry
   that holds at least half of them, else the ledger group that does. A new spec name, a new seed or
   `--only` half of the nets is the same group and the same budget.
+- **A plan of POUR nets alone (GND, a rail: groups.json `"pours"`) declares its own group in
+  `routing/groups.json` before its first job.** Pour nets are in nearly every group, and the ledger's
+  half-the-nets match keys a GND-only plan to the FIRST group whose nets hold GND, spent or not, so its
+  check is charged there and refused BUDGET SPENT under a group it never routed. Declared (`{"id",
+  "nets": ["^GND$"], "why"}`), it is a new group with its own tier. TRAP: board1 R6pads (2026-11-29):
+  a GND pad-drop plan charged to R_J1N (the J1 north GPIOs) and refused at its second check.
 - **`route.py budget`** prints every group (tier, rounds, time, nets on copper, state) and the hours of
   background jobs charged to no group; `route.py budget <group>` its record event by event;
   `route.py budget routing/X_spec.json` the tier a spec would get; `route.py budget <group> --worker
