@@ -269,8 +269,23 @@ class TermsTable(unittest.TestCase):
         # a blocker that reads like a reference says whether it is a part
         TT, errs = self.read(TERMS3, [dict(row, blocked_by=[{"what": "pad R66.1 north of the lane"}])])
         self.assertIn("it names R66", errs[0])
+        # another group's copper is no fixed wall: a term of the ceiling re-lays it (board1 R_SMALL, Q151)
         TT, errs = self.read(TERMS3, [dict(row, blocked_by=[{"what": "DRAM_DATA9_B's lane end on In7.Cu", "wall": "fixed",
                                                                   "why": "another group's copper"}])])
+        self.assertIn("NO FIXED WALL", errs[0])
+        TT, errs = self.read(TERMS3, [dict(row, blocked_by=[{"what": "DRAM_DATA9_B's lane end on In7.Cu", "wall": "other",
+                                                                  "term": "T1"}])])
+        self.assertEqual(errs, [])
+        # a part entry that names copper is split; a pin mention does not move its part
+        jb = {"what": "B.Cu pad J1.26 (GPIO19); 0.206 mm B.Cu track of GPIO19, on the board", "part": "J1"}
+        terms = dict(TERMS3, T4={"kind": "swap", "text": "GPIO26 ends at its own pad J1.24"})
+        TT, errs = self.read(terms, [dict(row, moved=["T1", "T2", "T3", "T4"], blocked_by=[jb])])
+        self.assertTrue(any("J1 stops the ceiling" in e for e in errs), errs)
+        self.assertTrue(any("split it" in e for e in errs), errs)
+        TT, errs = self.read(terms, [dict(row, moved=["T1", "T2", "T3", "T4"], blocked_by=[
+            {"what": "B.Cu pad J1.26 (GPIO19)", "part": "J1"},
+            {"what": "0.206 mm B.Cu track of GPIO19", "part": None, "wall": "other", "term": "T1"}])],
+            extra={"fixed": {"J1": "09_connectors: J1 FIXED"}})
         self.assertEqual(errs, [])
         # a ceiling that closes owes none
         TT, errs = self.read({"T1": TERMS3["T1"]}, [dict(moved=["T1"], closes=True, left=0, proof="check")], blocked=False)

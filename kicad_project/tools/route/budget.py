@@ -1304,7 +1304,11 @@ _REFLIKE = re.compile(r"(?<![A-Za-z0-9_])([A-Z]{1,4}[0-9]{1,4})(?![A-Za-z0-9_])"
 _ROUTER_LEAD = re.compile(r"--seed or --full may open it|a wider window may open it")
 WALLS = {"fixed": "a wall the handoff fixes",
          "own": "the group's own copper (a lay a form froze, a track the group put down)",
+         "other": "another group's copper (re-laid piece by piece by a term the ceiling moves)",
          "router": "the router's own lead (another --seed, --full, a wider window)"}
+# Copper in a blocker's text: a track, a via, a zone -- never "a part" alone
+_COPPER = re.compile(r"(?<![A-Za-z])(tracks?|vias?|zones?|pours?)(?![A-Za-z])", re.I)
+_OTHER_WHY = re.compile(r"another group|other group|other groups", re.I)
 
 
 def _lead_errs(D, ceiling, rows, hb):
@@ -1315,21 +1319,43 @@ def _lead_errs(D, ceiling, rows, hb):
     says which).  The router's own line ("another --seed or --full may open it") in the
     ceiling's note, its blockers or its evidence is a router lead whatever the entries say.
     (board1 R1, Q147 at rev 212: a ceiling titled DOES NOT FIT with its router lead and three
-    of its own lays uncounted -- concept: "not DOES NOT FIT yet".)  -> the errors."""
+    of its own lays uncounted -- concept: "not DOES NOT FIT yet".)  ANOTHER GROUP'S COPPER is no
+    fixed wall: "wall": "other" with "term": the ceiling's term that re-lays it.  A PART ENTRY THAT
+    NAMES COPPER is split: the part one entry, each track or via its own with its wall.  (board1
+    R_SMALL, Q151, 2026-11-29: DOES NOT FIT on one entry "part": "J1" whose text was GPIO19's B.Cu
+    track and pads -- the track another group's, in no term; concept, rev 218: T_RIP3, uncounted.)
+    -> the errors."""
     by, errs = ceiling["blocked_by"], []
     others = {str(r.get("evidence")): r for r in rows if r is not ceiling and set(r["moved"]) == set(ceiling["moved"])}
     kinds = set()
     for b in by:
         what = str(b["what"]).strip()[:60]
-        if b.get("part"):
-            continue                                       # a part: moved by a term or kept by "fixed"
         w = b.get("wall")
+        if b.get("part"):
+            m = _COPPER.search(str(b["what"]))
+            if not m or w in WALLS:
+                continue                                   # a part: moved by a term or kept by "fixed"
+            errs.append(f"blocked_by \"{what}\" names a part ({b['part']}) and copper (\"{m.group(1)}\") in one "
+                        f"entry: split it -- the part one entry, each track or via its own with its \"wall\" "
+                        f"(\"own\", \"other\" with the term that re-lays it, or \"fixed\" with the rule). A part "
+                        f"entry hides the copper beside it")
+            continue
         if w not in WALLS:
             errs.append(f"blocked_by \"{what}\": which wall is it? \"wall\": \"fixed\" ({WALLS['fixed']}; with "
                         f"\"why\": the rule), \"own\" ({WALLS['own']}) or \"router\" ({WALLS['router']}). Only a "
                         f"gap between fixed walls is DOES NOT FIT")
             continue
         kinds.add(w)
+        if w == "fixed" and _OTHER_WHY.search(str(b.get("why") or "")):
+            w = "other"                                    # another group's copper is re-laid, never fixed
+        if w == "other":
+            t = str(b.get("term") or "")
+            if t not in ceiling["moved"]:
+                errs.append(f"blocked_by \"{what}\" is {WALLS['other']}: NO FIXED WALL. The ceiling re-lays it with "
+                            f"a term it moves -- \"term\": \"<that id>\" (kind placement: the net and its items in "
+                            f"the text, each re-laid on its own layer and rules) -- and no wall is DOES NOT FIT "
+                            f"before that row is counted")
+            continue
         if w == "fixed":
             if not str(b.get("why") or "").strip():
                 errs.append(f"blocked_by \"{what}\": a fixed wall -- fixed by what? \"why\": \"the handoff rule\"")
@@ -1456,8 +1482,8 @@ def ceiling_blockers(D, terms, ceiling, rows, hb="."):
         if ref is None:
             continue
         ref = str(ref).strip()
-        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(ref)}(?![A-Za-z0-9_])", text):
-            continue
+        if re.search(rf"(?<![A-Za-z0-9_.]){re.escape(ref)}(?![A-Za-z0-9_]|\.[A-Za-z0-9])", text):
+            continue        # the part itself, never its pin: "J1.24" moves no J1 (board1 R_SMALL, Q151)
         if str(fixed.get(ref) or "").strip():
             continue
         errs.append(f"{ref} stops the ceiling (\"{what[:60]}\") and no term moves it: THE CEILING IS EVERY TERM THAT "

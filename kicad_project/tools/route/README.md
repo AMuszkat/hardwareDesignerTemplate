@@ -2256,8 +2256,10 @@ has moved. `budget.py`'s docstring is the manual; in short:
   stopped by the window" in its note -- one more round trip, no term.
 - **Only a gap between FIXED walls is DOES NOT FIT** (`budget.py`, `_lead_errs`). Each `blocked_by` entry
   that is no part says `"wall"`: `"fixed"` with `"why"` (the handoff rule), `"own"` (the group's own
-  copper: a lay a staged form froze, a track the group put down) or `"router"` (the router's own lead:
-  another `--seed`, `--full`, a wider window). `own` and `router` are LEADS: count them on the group's
+  copper: a lay a staged form froze, a track the group put down), `"other"` (another group's copper,
+  with `"term"`: the ceiling's term that re-lays it -- never "fixed") or `"router"` (the router's own
+  lead: another `--seed`, `--full`, a wider window). A part entry whose text names a track or a via is
+  split, one entry per wall, and a pin in a term's text (`J1.24`) does not move its part. `own` and `router` are LEADS: count them on the group's
   share, no question -- a row that moved every term AND re-laid that copper or ran that effort
   (`"lead": "--seed 2"`), named on the entry as `"counted": "<its evidence>"`; a count its window cut is
   no count. The router's "another --seed or --full may open it" line in the ceiling's note, its blockers or
@@ -2266,6 +2268,10 @@ has moved. `budget.py`'s docstring is the manual; in short:
   TRAP (board1 R1, Q147, 2026-11-28): a seventeenth wall titled DOES NOT FIT with the router's own lead
   ("the channel is shut by routed nets ... another --seed or --full may open it") and three of R1's own
   lays as the pocket's walls, all uncounted; concept, rev 212: "not DOES NOT FIT yet" -- one more round trip.
+  TRAP (board1 R_SMALL, Q151, 2026-11-29): DOES NOT FIT on one blocker `"part": "J1"` whose text was
+  GPIO19's B.Cu track beside J1.26 -- another group's copper in no term -- passed because a part entry was
+  skipped and "J1.24" in a swap term read as J1 moved; and the one net left, GPIO26, had been cut by the
+  ceiling's own in-pad via (count the row without a term's side cut before calling it a wall).
 - **A clear site is one the hop can REACH, not one inside a radius.** Before a hand-lay or a lead
   that moves the group's own via is briefed, count the sites with every knot net's partial freed and
   trace each hop from its net's copper to the site on the hop layer; a site the holder needs is not
