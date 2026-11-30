@@ -497,7 +497,12 @@ class RBoard(Board):
     def fill_zones(self):
         """Fill every zone on this board.  Without it a pour is an outline: DRC
         sees no copper, the open count does not move, and a GUI review shows a
-        board that is not the one that was checked."""
+        board that is not the one that was checked.  Connectivity is built first:
+        the filler reads it to know which inner-layer pads of a "remove unconnected
+        layers" via exist, and a plan's new track to such a via left only the bare
+        hole cleared -- DRC (which rebuilds it) then sees the pad inside the pour
+        (board1 R_U1Wlay8: 7 false clearance hits, 0 after a connected refill)."""
+        self.b.BuildConnectivity()
         with P.quiet_stderr():
             filler = self.pn.ZONE_FILLER(self.b)
             filler.Fill(self.b.Zones())

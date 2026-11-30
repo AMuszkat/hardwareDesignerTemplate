@@ -1000,6 +1000,12 @@ its docstring. What the spec has to be told:
   and hidden (board1 D115: 74 via_dangling). Prove they predate the plan (the same items on the
   before copy, past the cap: DRC on the copy with the plan's area masked) and accept them in the
   plan with that reason; never accept a new kind. A rip plan, like any plan, carries a "group" key.
+- **A zone fill in pcbnew follows `BuildConnectivity()`** (`RBoard.fill_zones` does). ZONE_FILLER
+  reads the connectivity to know which inner pads of a "remove unconnected layers" via exist; filled
+  on stale connectivity, a new inner track to such a via leaves only the hole cleared, and DRC (which
+  rebuilds it) reads a via-to-zone clearance hit -- in `check` and on the board `apply` saves. A
+  script of your own that lays copper and fills does the same. TRAP: board1 R_U1Wlay8 (2026-11-30):
+  7 hits under the U300 escape rule at 0.0783; the same copy refilled after BuildConnectivity read 0.
 - **A DRC diff of your own (kicad-cli on a before and an after copy) runs `--refill-zones` on both.**
   Without it the after copy's zones keep their old fill, and every moved via reads as a via-to-zone
   clearance hit that a refill would clear (board1 NORTHGAP r7: 33 false clearance violations from six
