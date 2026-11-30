@@ -259,6 +259,11 @@ breach, a pair broken and opened at the edge, a pair broken and not opened, pair
   GPIO15 rips took the ball stub and the new track began where it had ended; planclr passed,
   `check` failed 5 min in on a 0.245 mm end. Proof: the selftest's ripped chain (2 ends,
   hand-counted; re-laid, none) and nwp2 before/after the fix (1 end at (21.705, 22.58); 0).
+  And each plan via's hole against every other hole of ANY net, its own included (`HOLES`, at Board
+  Setup's hole-to-hole): the clearance judges skip same-net pairs, KiCad's hole_to_hole does not.
+  TRAP (board1 R4legA, 2026-11-30): a PDM_DATA2 plan via 0.08 mm from its own net's via at J1.47
+  passed planclr and failed `check`'s DRC, hole_to_hole 0.0. Proof: `--selftest` (an NS via 0.05 <
+  0.25 from its net's via; moved, none) and that via on board1: 0.0000 < 0.2800, the DRC's numbers.
 - **A capped DRC type reads as "new" when a plan moves items.** KiCad lists at most 199
   violations of a test (`via_dangling` on a fanout-heavy board), so ripping and re-adding vias
   changes which 199 are shown, and `check` calls the newly shown ones new. TRAP (board1 nwp2,
@@ -2222,6 +2227,18 @@ has moved. `budget.py`'s docstring is the manual; in short:
     the row's state -> a plan (vias and rips only) -> `planclr` on a scratch copy; a row with a
     finding is `closes: null` with the finding in its note, and the model gets the missing test
     before the next count. PROOF: planclr's item list is empty for the row's plan.
+  - **A row's plan laid on the real board carries the copper its copy lifted, as `rips` / `ripvias`.**
+    A row is routed on a copy with its terms' copper removed; on the real board that copper is still
+    there and `apply`'s check reads it as obstacles. TRAP (board1 R4legA, 2026-11-30): apply 1 CHECK
+    FAIL, 89 DRC + 62 rule -- the 145 lifted items. WAY AROUND: the row's lifted list (by uuid) ->
+    the plan's rips (each segment's net, layer, pts, width) and ripvias, then planclr on a copy of
+    the CURRENT board, whose ends test also finds a via the rips leave on one layer.
+  - **A stage that closes is gated then, and a stage solved on an older board is planclr'd on the
+    current one before it is assembled.** Router output is not gate-ready (via links, shape, a via
+    left on one layer), and another group applied meanwhile moves the obstacles. TRAP (board1
+    R_U1Wlay, 2026-11-30): stage 1 and K1b closed on 11-29's board, were assembled with a hand-laid
+    knot on 11-30's, and showed 30 planclr items against R4legA's new copper plus 11 via links,
+    3 shape sites and 3 one-layer vias -- three fix passes found at assembly, not at each close.
 - **A closing row whose only term is a part's place is not a wall yet.** A lifted part is an upper bound,
   and where the handoff lets a part move inside its own rule the move is the group's: list what the
   converged plan lays over the part's old place, look for a site inside the part's rule that the plan

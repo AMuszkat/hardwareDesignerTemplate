@@ -33,6 +33,11 @@ and polygon, on every copper layer it is on:
              of its pad.  A plan that "accept"s track_dangling (route.py's key) has them printed, not
              counted.  (board1 R_U1W nwp2, 2026-11-23: three rips took GPIO15's ball stub and the new
              track began where it had ended -- a 0.245 mm end route.py check found after its DRC.)
+  holes      each plan via's hole against every other drilled hole OF ANY NET, its own included (the
+             clearance and hole judges above skip same-net pairs; KiCad's hole_to_hole does not), at
+             Board Setup's minimum hole-to-hole; co-located holes are an item too.  (board1 R4legA,
+             2026-11-30: a PDM_DATA2 plan via 0.08 mm from its own net's via at J1.47 passed planclr
+             and failed route.py check's DRC, hole_to_hole 0.0.)
 
 The condition language is read, not guessed: A/B .NetName .NetClass .Type .Layer, == != (strings
 case-insensitive, '*' and '?' wildcards as KiCad's), && || ! ( ), intersectsCourtyard (Front/Back,
@@ -42,8 +47,9 @@ reader does not know -- is not evaluated: a pair whose outcome depends on it is 
 with the values it would need either way, and counts as an item.  A gap that passes every value it
 could need, or fails every one, is judged.
 
-Not modelled (route.py check judges them): zone fills (a refill yields to a track), board-edge and
-hole-to-hole clearance, copper text, disallow / keep-out areas, net-tie exemptions, track widths.
+Not modelled (route.py check judges them): zone fills (a refill yields to a track), board-edge
+clearance, a .kicad_dru hole_to_hole rule (noted; Board Setup's minimum is used), copper text,
+disallow / keep-out areas, net-tie exemptions, track widths.
 
 --pcb: judge that file with the board's rules, project and routing/ folder.  pcbnew finds a board's
 project by the board file's own name (<stem>.kicad_pro), so `r_final.kicad_pcb.scratch` loads with no
@@ -55,7 +61,7 @@ Output, per (plan item, layer, kind), the worst pair:
     NET LAYER at (x, y) gap G UNJUDGED: need N1 (RULE1) or N2 (RULE2: condition not evaluated)
 --all adds the least margin of every plan item and layer.
 
-Exit 0: no item.  1: items (clearance, hole, UNJUDGED or exitlane).  2: --selftest failed.
+Exit 0: no item.  1: items (clearance, hole, UNJUDGED, exitlane, ends or holes).  2: --selftest failed.
 3: the board, its rules or the plan could not be read.
 
 --selftest builds a tiny two-layer board in a temporary folder (outline, nets, tracks, a via, a
@@ -902,6 +908,56 @@ def short_net(n):
     return n.rsplit("/", 1)[-1]
 
 
+def holes(B, made, rules_text="", out=print):
+    """Each plan via's hole against every other drilled hole (vias, plated and unplated pad holes) of ANY
+    net, its own included -- KiCad's hole_to_hole, which judge_board never sees (it skips same-net pairs)
+    -- at Board Setup's minimum hole-to-hole; co-located holes are an item at any distance.  Returns
+    [(plan via label, other label, gap, need)], each pair once."""
+    pn, b = B.pn, B.b
+    mm = pn.ToMM
+    ds = b.GetDesignSettings()
+    need, eps = mm(ds.m_HoleToHoleMin), mm(ds.GetDRCEpsilon())
+    if "hole_to_hole" in rules_text:
+        out(f"NOTE the .kicad_dru sets a hole_to_hole constraint: not read here, judged at Board Setup's "
+            f"{need:.4f} (route.py check's DRC applies the rule)")
+    mine = {x.m_Uuid.AsString() for x in made}
+    drills = []
+    for t in b.GetTracks():
+        if t.Type() == pn.PCB_VIA_T:
+            p = t.GetPosition()
+            drills.append((t, f"via {short_net(t.GetNetname()) or '<no net>'} ({mm(p.x):.4f}, {mm(p.y):.4f})"))
+    for f in b.GetFootprints():
+        for p in f.Pads():
+            if p.HasHole():
+                drills.append((p, f"pad {f.GetReference()}.{p.GetNumber()} {short_net(p.GetNetname()) or '<no net>'}"))
+    reach = pn.FromMM(need + 3.0)
+    seen, bad = set(), []
+    for o1, l1 in drills:
+        u1 = o1.m_Uuid.AsString()
+        if u1 not in mine:
+            continue
+        c1, h1 = o1.GetPosition(), o1.GetEffectiveHoleShape()
+        for o2, l2 in drills:
+            u2 = o2.m_Uuid.AsString()
+            c2 = o2.GetPosition()
+            if u2 == u1 or abs(c2.x - c1.x) > reach or abs(c2.y - c1.y) > reach:
+                continue
+            key = tuple(sorted((u1, u2)))
+            if key in seen:
+                continue
+            seen.add(key)
+            h2 = o2.GetEffectiveHoleShape()
+            g = 0.0 if h1.Collide(h2, 0) else mm(h1.GetClearance(h2))
+            same = (c1.x, c1.y) == (c2.x, c2.y)
+            if same or g < need - eps:
+                bad.append((l1, l2 + (" (co-located)" if same else ""), g, need))
+    out(f"HOLES: {len(bad)} plan via hole(s) nearer another hole, of any net, than Board Setup's "
+        f"hole-to-hole {need:.4f}")
+    for l1, l2, g, n in bad:
+        out(f"  {l1} hole to hole {g:.4f} < need {n:.4f} vs {l2}")
+    return bad
+
+
 def run(board_dir, plan, plan_name="plan", show_all=False, with_lanes=True, out=print):
     """Judge `plan` on the board in board_dir.  Returns (exit code, result)."""
     B = R.RBoard(Path(board_dir))
@@ -923,11 +979,15 @@ def run(board_dir, plan, plan_name="plan", show_all=False, with_lanes=True, out=
     n = report(res, out=out, show_all=show_all)
     lane_items = lanes(B, plan, out=out) if with_lanes else []
     end_items = ends(R.RBoard(Path(board_dir)), B, plan, out=out)
-    total = n["clearance"] + n["hole_clearance"] + n["unjudged"] + len(lane_items) + len(end_items)
+    hole_items = holes(B, made, rules_text, out=out)
+    total = (n["clearance"] + n["hole_clearance"] + n["unjudged"] + len(lane_items) + len(end_items)
+             + len(hole_items))
     out(f"PLANCLR {'PASS' if total == 0 else 'FAIL'}: {n['clearance']} clearance + {n['hole_clearance']} hole + "
         f"{n['unjudged']} UNJUDGED (per plan item and layer; {len(res['pairs'])} distinct pair(s)) + "
-        f"{len(lane_items)} exitlane + {len(end_items)} dangling-end item(s) (a design aid: route.py check still runs)")
-    return (0 if total == 0 else 1), {"res": res, "n": n, "lanes": lane_items, "ends": end_items}
+        f"{len(lane_items)} exitlane + {len(end_items)} dangling-end + {len(hole_items)} hole-to-hole item(s) "
+        "(a design aid: route.py check still runs)")
+    return (0 if total == 0 else 1), {"res": res, "n": n, "lanes": lane_items, "ends": end_items,
+                                      "holes": hole_items}
 
 
 def stage(board_dir, pcb):
@@ -1028,6 +1088,7 @@ def _fixture(d):
     via("NS", 4.0, 12.5)
     ds = b.GetDesignSettings()
     ds.m_HoleClearance = FM(0.25)
+    ds.m_HoleToHoleMin = FM(0.25)
     ds.m_MinClearance = FM(0.05)
     ns = ds.m_NetSettings                # classes through the API, as board_setup.py types them:
     ns.GetDefaultNetclass().SetClearance(FM(0.2))   # a .kicad_pro written beside a NewBoard is not read
@@ -1139,6 +1200,22 @@ def selftest():
             want = [] if fixed else [("NS", "F.Cu", 2.0, 12.5), ("NS", "F.Cu", 4.0, 13.5)]
             if got != want or code != (0 if fixed else 1):
                 errs.append(f"ends {'fixed' if fixed else 'hand'}: got {got} exit {code}, want {want} exit {0 if fixed else 1}")
+        # hole to hole, any net: a plan via of NS at (0.0, 12.85), 0.35 mm from NS's own via (0.0, 12.5):
+        # holes 0.35 - 0.3 = 0.05 apart, need 0.25 (Board Setup), exit 1 -- the clearance judges skip it
+        # (same net).  Moved to (0.0, 13.2): 0.4, exit 0.
+        for clear in (False, True):
+            print(f"-- selftest hole to hole, same net ({'moved clear (must PASS)' if clear else 'hand-counted (must FAIL)'})")
+            pl = {"group": "selftest", "vias": [{"net": "NS", "at": [0.0, 13.2 if clear else 12.85],
+                                                 "pad": 0.6, "drill": 0.3}]}
+            try:
+                code, r = run(td, pl, plan_name="selftest", with_lanes=False)
+            except SystemExit as ex:
+                errs.append(f"holes {'clear' if clear else 'hand'}: died ({ex.code})")
+                continue
+            got = [(a.split(" (")[0], c.split(" (")[0], round(g, 4), round(n, 4)) for a, c, g, n in r["holes"]]
+            want = [] if clear else [("via NS", "via NS", 0.05, 0.25)]
+            if got != want or code != (0 if clear else 1):
+                errs.append(f"holes {'clear' if clear else 'hand'}: got {got} exit {code}, want {want} exit {0 if clear else 1}")
     finally:
         shutil.rmtree(td, ignore_errors=True)
     for e in errs:
