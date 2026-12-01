@@ -1276,6 +1276,12 @@ its docstring. What the spec has to be told:
   pocket with no via site; GPIO21's N start sat 0.1945 mm from another net's diagonal (halo 0.2032); the
   router-free floods that sized the run passed 18/18 because they had no via ban, heading or corner rule.
   The preflight that catches both (about 10 s): board1 `tmpWork/R4lowspeed/preflight.py`.
+  That preflight is not netgroup's set-up: it does not block other nets' FILLED POURS, a field's via ban
+  (`"open"` layers), the exit lanes kept for `--gate assign`, or the kept in-field copper of a net the round
+  lifts outside the field. Add every one of them to the flood before a round is booked, and check every leg
+  start, not only the first leg's. TRAP (board1 R_XB r4, 2026-12-02): the preflight passed 18/18, and the run
+  stopped in iteration 1 on I2C2_SCL's BLOCKED SOURCE inside U1's field (the field's via ban, a +1V8 pour on
+  In5, three lifted nets' in-field stubs). The epoch's free set-up stops were spent, so it cost a round.
 - **A via site kept open for a later group is a wall for this one.** A reserved site beside a column of
   sites closed the only way north out of a pocket; the track it shut in went 32 mm round. Before fixing
   sites, draw every track that must pass BETWEEN them, lane by lane.
