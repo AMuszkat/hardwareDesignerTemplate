@@ -460,7 +460,11 @@ class Board:
                 for lay in p.GetLayerSet().CuStack():
                     cu.add("F" if lay == pn.F_Cu else ("B" if lay == pn.B_Cu else "In"))
             hole = p.GetDrillSizeX() > 0
-            out.append(dict(num=p.GetNumber(), net=p.GetNetname(), cu=cu, hole=hole,
+            try:
+                circ = p.GetShape(pn.F_Cu) == pn.PAD_SHAPE_CIRCLE
+            except TypeError:                        # KiCad < 9: one shape for every layer
+                circ = p.GetShape() == pn.PAD_SHAPE_CIRCLE
+            out.append(dict(num=p.GetNumber(), net=p.GetNetname(), cu=cu, hole=hole, circle=circ,
                             drill=self.mm(max(p.GetDrillSizeX(), p.GetDrillSizeY())) if hole else 0.0,
                             box=self.box(p.GetBoundingBox()), pos=(self.mm(p.GetPosition().x), self.mm(p.GetPosition().y))))
         return out
@@ -686,31 +690,105 @@ def run_check(B, moves, verbose=True):
     # a moved part's pad over copper that is already on the board: a via or a track of ANOTHER net under it is a
     # short, and saving the board hides it -- pcbnew gives the touching copper the pad's net (board 1: R33's pad
     # moved onto a capacitor's ground via and its supply via; both came back as LED_PWR, DRC silent, and only the
-    # via-link audit after the next group named one of them).  Judged at the board's copper clearance.
+    # via-link audit after the next group named one of them).  Judged at the larger of the two nets' NET-CLASS
+    # clearances (KiCad's own rule), never below the board's minimum: judged at the minimum alone (0.0889), board 1's
+    # R205 / R206 move (RGMII, SE_50 0.2032) passed with a pad 0.110 mm from a DRAM via, and the route.py check that
+    # followed counted the hit as 'before'.  Custom rules (a channel's CK / DQS spacing) are not read: `drc` is theirs.
     mm_ = B.pn.ToMM
+    ns_, clr_ = B.b.GetDesignSettings().m_NetSettings, {}
+
+    def cls_clr(net):
+        if net not in clr_:
+            try:
+                clr_[net] = mm_(ns_.GetNetClassByName(B.b.FindNet(net).GetNetClassName()).GetClearance())
+            except Exception:
+                clr_[net] = B.clearance
+        return max(clr_[net], B.clearance)
+    def seg_gap(shape, s_):
+        """Edge gap from a track (ax, ay, ex, ey, half width) to a pad: a box, or a 5-tuple circle (rgap's)."""
+        ax, ay, ex, ey, hw = s_
+
+        def pt_seg(px, py):
+            dx, dy = ex - ax, ey - ay
+            L = dx * dx + dy * dy
+            u = 0.0 if L == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L))
+            return math.dist((px, py), (ax + u * dx, ay + u * dy))
+        if len(shape) == 5:
+            return pt_seg((shape[0] + shape[2]) / 2, (shape[1] + shape[3]) / 2) - (shape[2] - shape[0]) / 2 - hw
+        x0, y0, x1, y1 = shape
+        # the segment enters the box: clip it (Liang-Barsky) -- copper over copper
+        t0, t1, dx, dy = 0.0, 1.0, ex - ax, ey - ay
+        for pq, qq in ((-dx, ax - x0), (dx, x1 - ax), (-dy, ay - y0), (dy, y1 - ay)):
+            if pq == 0:
+                if qq < 0:
+                    t0, t1 = 1.0, 0.0
+                    break
+            else:
+                tt = qq / pq
+                if pq < 0:
+                    t0 = max(t0, tt)
+                else:
+                    t1 = min(t1, tt)
+        if t0 <= t1:
+            return -hw
+        d = min([rgap((x0, y0, x1, y1), (px - 1e-9, py - 1e-9, px + 1e-9, py + 1e-9)) for px, py in ((ax, ay), (ex, ey))]
+                + [pt_seg(cx, cy) for cx, cy in ((x0, y0), (x1, y0), (x0, y1), (x1, y1))])
+        return d - hw
     cu_items = []
     for t in B.b.GetTracks():
         if t.GetClass() == "PCB_VIA":
             q = t.GetPosition(); r_ = mm_(t.GetWidth(B.pn.F_Cu)) / 2
-            cu_items.append((None, (mm_(q.x) - r_, mm_(q.y) - r_, mm_(q.x) + r_, mm_(q.y) + r_), t.GetNetname(),
-                             f"via at ({mm_(q.x):.3f}, {mm_(q.y):.3f})"))
-        else:
+            cu_items.append((None, (mm_(q.x) - r_, mm_(q.y) - r_, mm_(q.x) + r_, mm_(q.y) + r_, "circle"), None,
+                             t.GetNetname(), f"via at ({mm_(q.x):.3f}, {mm_(q.y):.3f})", t))
+        else:                                           # a track; an arc is judged by its box, then KiCad
             a_, e_ = t.GetStart(), t.GetEnd(); w_ = mm_(t.GetWidth()) / 2
             cu_items.append((t.GetLayerName(), (min(mm_(a_.x), mm_(e_.x)) - w_, min(mm_(a_.y), mm_(e_.y)) - w_,
                                                 max(mm_(a_.x), mm_(e_.x)) + w_, max(mm_(a_.y), mm_(e_.y)) + w_),
-                             t.GetNetname(), f"track on {t.GetLayerName()} at ({mm_(a_.x):.3f}, {mm_(a_.y):.3f})"))
+                             (mm_(a_.x), mm_(a_.y), mm_(e_.x), mm_(e_.y), w_) if t.GetClass() == "PCB_TRACK" else None,
+                             t.GetNetname(), f"track on {t.GetLayerName()} at ({mm_(a_.x):.3f}, {mm_(a_.y):.3f})", t))
+    def kicad_gap(pad, item, lay, need):
+        """KiCad's own shapes (a round-rect pad's corners, a via's annulus on that layer): None when they keep
+        `need`, else the gap to 0.005 mm (0 or less: touching)."""
+        try:
+            ps, qs = pad.GetEffectiveShape(lay), item.GetEffectiveShape(lay)
+            if not ps.Collide(qs, B.pn.FromMM(need) - 1):
+                return None
+            if ps.Collide(qs, 0):
+                return 0.0
+            lo, hi = 0.0, need
+            while hi - lo > 0.005:
+                mid = (lo + hi) / 2
+                lo, hi = (lo, mid) if ps.Collide(qs, B.pn.FromMM(mid)) else (mid, hi)
+            return hi
+        except Exception:
+            return False                                   # no shape API: the estimate stands
     for r in moves:
-        for p in after[r]["pads"]:
+        kpads = list(B.fps[r].Pads())
+        for k_, p in enumerate(after[r]["pads"]):
             if not p["cu"]:
                 continue
             lays = {"F": "F.Cu", "B": "B.Cu"}
             pl = {lays.get(c, c) for c in p["cu"]}
-            for lay, bx_, net_, what in cu_items:
-                if (lay is None or lay in pl or p["hole"]) and net_ != p["net"] and below(rgap(p["box"], bx_), B.clearance):
-                    # a diagonal track's box is larger than its copper: only an axis-aligned one, or a via, is certain
-                    if lay is None or bx_[2] - bx_[0] < 0.3 or bx_[3] - bx_[1] < 0.3:
-                        fails.append(f"COPPER {r}.{p['num']}({p['net'].split('/')[-1] or 'no net'}) over a {what} of "
-                                     f"{net_.split('/')[-1] or 'no net'}: gap {rgap(p['box'], bx_):.3f} < {B.clearance:g} -- a short the save would rename")
+            pshape = p["box"] + ("circle",) if p.get("circle") else p["box"]
+            for lay, bx_, seg_, net_, what, item in cu_items:
+                if not ((lay is None or lay in pl or p["hole"]) and net_ != p["net"]):
+                    continue
+                need = max(cls_clr(net_), cls_clr(p["net"]))
+                if not below(rgap(p["box"], bx_), need):          # the boxes are apart: so is the copper
+                    continue
+                # exact: a via is a circle, a track its segment (a diagonal track's box is larger than its copper),
+                # a round pad (a test point) a circle; a rotated rectangle stays its box, the safe side
+                gap_ = seg_gap(pshape, seg_) if seg_ else rgap(pshape, bx_)
+                if below(gap_, need) and k_ < len(kpads):
+                    # the last word is KiCad's: a round-rect 0402's corner clears a via the box says is 0.185 away
+                    kl = item.GetLayer() if lay else (B.pn.B_Cu if "B.Cu" in pl and "F.Cu" not in pl else B.pn.F_Cu)
+                    kg = kicad_gap(kpads[k_], item, kl, need)
+                    gap_ = need if kg is None else (gap_ if kg is False else kg)
+                if below(gap_, need):
+                    tail = ("a short the save would rename" if below(gap_, B.clearance)
+                            else "under the net classes' clearance")
+                    fails.append(f"COPPER {r}.{p['num']}({p['net'].split('/')[-1] or 'no net'}) over a {what} of "
+                                 f"{net_.split('/')[-1] or 'no net'}: gap {gap_:.3f} < {need:g} -- {tail}")
     ok = not fails
     for fl in fails:
         print(fl)

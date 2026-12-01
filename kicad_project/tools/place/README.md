@@ -42,6 +42,11 @@ pull-up onto a decoupling capacitor's two vias after routing had begun; both via
 and only the via-link audit of the next group named one. Placement plans made once copper exists are checked
 against it; if a save has already renamed something, compare every via's net by position with the last backup
 (`<board>.kicad_pcb.<step>-bak`, copied to a `.kicad_pcb` name -- `LoadBoard` returns None for any other suffix).
+The gap is the larger of the two nets' NET-CLASS clearances, never below the board minimum, and the last word on
+each hit is KiCad's own shape collision (a round-rect 0402's corner, a round test-point pad, a diagonal track).
+Judged at the minimum alone, board 1 moved two RGMII resistors (SE_50, 0.2032) to 0.110 mm and 0.178 mm from two
+vias; `check` passed, the next `route.py check` counted the hits as "before", and only the audit after two more
+groups showed them. Custom DRC rules (a channel's spacing) are not read: `drc` stays owed after a move on copper.
 
 ## `<board>/placement.json`
 
