@@ -199,6 +199,17 @@ turn and before a worker is briefed.
   left, and that it stops at the first `BUDGET SPENT` and hands back what
   blocks. Never brief a second worker on a group whose first came back
   without copper: that is a wall.
+- **A residue is not re-briefed with the method that left it.** The items an
+  earlier attempt deferred (its report, its `deferred.json`) go to a new
+  worker only when the brief names, against each deferral reason, a method
+  that attempt did not have: a join to same-net copper already within reach
+  on the pad's own layer, a same-net polygon over a row of same-net pads, a
+  tie on another layer, the outer pour. Read the record first (ROUTING_PLAN,
+  the last STATE.md); a reason no new method answers is the wall's or waits
+  on the group that owns the field. TRAP: board1 R6pads2 / R_IN5d
+  (2026-12-01): two 60-minute workers re-ran "a via within reach" on
+  residues three earlier attempts had deferred for want of one -- 4 of 70
+  closed; their router also took the pad's own net's copper for a wall.
 - **Copper before counts.** A group that is ready (its pads have via sites,
   §0) is routed and applied before another group's what-if is started; the
   day's measure is nets applied (`route.py budget`, "on copper"), not runs.
