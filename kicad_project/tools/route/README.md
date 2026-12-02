@@ -2932,6 +2932,8 @@ where the hours went. What would have saved them:
 - **A cluster model inside U1's courtyard uses the courtyard's own F rule (DRU `BGA_ESCAPE_U1`), not the
   outside gap**: at the outside gap no fan exists and every row reads as void (board1 NORTHGAP r200, 2026-11-26).
   A pcbnew via removed with `Remove()` segfaults at Python GC: keep a reference and leave with `os._exit`.
+  The same goes for a track, and for iterating `BOARD.GetNetsByName().items()` in KiCad 10: `gc.disable()`
+  and keep the references (board1 R_XB r6 `tmpWork/R_XB/r6/terms/prep_term.py`, 2026-12-02).
 - **A via site search counts copper polygons (net-tied PCB_SHAPE) as obstacles**: a via that clears
   tracks, vias and pads can still short a polygon (board1 NORTHGAP r200, 2026-11-26: C25's site passed
   through the PMIC_LX3 polygon). A DRC diff of your own compares parity items to the expected set, not to zero.
