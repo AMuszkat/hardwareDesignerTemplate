@@ -1282,6 +1282,14 @@ its docstring. What the spec has to be told:
   start, not only the first leg's. TRAP (board1 R_XB r4, 2026-12-02): the preflight passed 18/18, and the run
   stopped in iteration 1 on I2C2_SCL's BLOCKED SOURCE inside U1's field (the field's via ban, a +1V8 pour on
   In5, three lifted nets' in-field stubs). The epoch's free set-up stops were spent, so it cost a round.
+  **Pre-check a terms variant on its PREPPED copy, and never refill every zone in a prep.** A refill floods
+  the voids the round's lifted copper left in other nets' fills, which are the corridors the round's run
+  used. Cut only what the term grants: subtract its box from that net's existing fill, and clear a
+  clearance square around any copper the prep lays. TRAP (board1 R_XB r6 terms, 2026-12-02): the preflight
+  passed all 19 variants on the unprepped copy, and the prep's `ZONE_FILLER.Fill(b.Zones())` shut AUD_TX's
+  In5 source, so the first four launched variants were all BLOCKED SOURCE in set-up. The fix and the check
+  that proves it (it flags the refilled copy and passes the fixed one): `tmpWork/R_XB/r6/terms/prep_term.py`
+  and `check_term.sh`.
 - **A via site kept open for a later group is a wall for this one.** A reserved site beside a column of
   sites closed the only way north out of a pocket; the track it shut in went 32 mm round. Before fixing
   sites, draw every track that must pass BETWEEN them, lane by lane.
