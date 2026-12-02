@@ -465,6 +465,13 @@ def main():
                          "without shrinking, which --stall lets run.  Default 40; 0: off (run to --iters). A knot that plateaus goes to chanplan.py, not to a longer run")
     ap.add_argument("--plateau-pct", type=float, default=2.0,
                     help="percent the last --plateau iterations must improve the best count by (default 2)")
+    ap.add_argument("--setup", action="store_true",
+                    help="the set-up check: the spec parsed and the grid built exactly as a run builds them, then "
+                         "every leg's two ends flooded WITHOUT a cap against what the run cannot move.  No "
+                         "negotiation, no route search, no plan written or moved aside: it searches nothing, so it "
+                         "is no run and not on the ledger.  Exit 0 every leg's ends meet, 4 a leg is shut in "
+                         "(named with its wall, as a run's BLOCKED says it).  Run it on every spec before its round "
+                         "or its terms variant: a hand-made pre-check is not this set-up")
     a = ap.parse_args()
     if a.selftest:
         return nfp_selftest(P.board_dir_arg(a.board), a.at, a.off)
@@ -495,17 +502,24 @@ def main():
     if miss:
         sys.exit(f"{spec_path.name}: --only names {miss}, which are not among the spec's nets "
                  f"({', '.join(sorted(budget.short(n) for n in S['nets']))}) -- nothing was run")
-    tok = budget.gate(a.board, S.get("group") or spec_path.stem,
-                      [n for n in S["nets"] if not only_ or budget.short(n) in only_ or n in only_],
-                      kind="run", matched=bool(S.get("matched")), limit=a.timeout,
-                      label=spec_path.name + (f" --only {a.only}" if a.only else ""))
-    if tok and (not a.timeout or tok.remaining < a.timeout):
-        a.timeout = max(1.0, tok.remaining)
-        print(f"budget: --timeout {a.timeout:.0f} s -- what the group has left")
-    # Until the first negotiation starts, whatever ends this run ended it before anything was
-    # measured: the ledger says so (`free`) and the group's round is not counted (budget.py).
-    budget.note("ended before any negotiation (the set-up stopped it: the run's output says why)", ok=False,
-                free="nothing was negotiated")
+    if a.setup:
+        # --setup searches nothing (no negotiation, no route search, no tee search): it is no run, so it
+        # is not charged and not on the ledger -- the same reading a run's set-up gives, before the round.
+        # TRAP (board1 R_XB, 2026-12-02): four rounds and terms counts (r4, r6 terms, r8, r9 terms) were
+        # lost to BLOCKED SOURCE or a spec refused at parse after a hand-made pre-check had passed them.
+        print("--setup: the set-up and every leg's ends only -- nothing negotiated, no plan, not on the ledger")
+    else:
+        tok = budget.gate(a.board, S.get("group") or spec_path.stem,
+                          [n for n in S["nets"] if not only_ or budget.short(n) in only_ or n in only_],
+                          kind="run", matched=bool(S.get("matched")), limit=a.timeout,
+                          label=spec_path.name + (f" --only {a.only}" if a.only else ""))
+        if tok and (not a.timeout or tok.remaining < a.timeout):
+            a.timeout = max(1.0, tok.remaining)
+            print(f"budget: --timeout {a.timeout:.0f} s -- what the group has left")
+        # Until the first negotiation starts, whatever ends this run ended it before anything was
+        # measured: the ledger says so (`free`) and the group's round is not counted (budget.py).
+        budget.note("ended before any negotiation (the set-up stopped it: the run's output says why)", ok=False,
+                    free="nothing was negotiated")
     # An older plan at the output path goes aside NOW, before anything can fail or be killed:
     # whatever ends this run, the path holds this run's plan or nothing (origin.py, 3).  Not
     # when the spec's "plane" reads its zone from that very file -- then the file is an input.
@@ -513,7 +527,7 @@ def main():
     plan_path = plan_path if plan_path.is_absolute() else Path(a.board) / plan_path
     zone_in = (S.get("plane") or {}).get("zone")
     retired = None
-    if not (zone_in and P.boardsel.in_board(a.board, zone_in).resolve() == plan_path.resolve()):
+    if not a.setup and not (zone_in and P.boardsel.in_board(a.board, zone_in).resolve() == plan_path.resolve()):
         retired = origin.retire(plan_path)
         if retired:
             print(f"retired {plan_path.name} -> {retired.name}: an earlier run's plan, moved aside until "
@@ -1430,6 +1444,7 @@ def main():
         return rows
 
     li_plane = LAYERS.index(pl["layer"]) if pl else None
+    setup_shut = []                       # --setup: the legs found shut in
     for stage in range(nstage):
         jobs = []
         for n in nets:
@@ -1531,7 +1546,8 @@ def main():
                     s, lay, hd = src[n]
                 gc = leg_goals(leg)
                 hm = G.hmap(gc)
-                for q_, l_, h_ in picked:
+                # --setup: no tee search (the earlier legs are not routed): the previous end stands in
+                for q_, l_, h_ in ([] if a.setup else picked):
                     if G.route(n, q_, l_, gc, leg_layer(leg), set(LAYERS), pres=1.0, hmap=hm, limit=a.limit,
                                start_dir=h_) is not None:
                         s, lay, hd = q_, l_, h_
@@ -1554,7 +1570,7 @@ def main():
                 s, lay = cands[-1]
                 gc = leg_goals(leg)
                 hm = G.hmap(gc)
-                for q, ly in cands:
+                for q, ly in ([] if a.setup else cands):        # --setup: no tee search, the pad stands in
                     if ly != "F.Cu":
                         G.unblock(["via"], {G.cell(*q)})
                     # a real route (the 45-degree rule included; the other legs' copper priced, not
@@ -1627,6 +1643,20 @@ def main():
         if not jobs:
             continue
         print(f"\n--- leg {stage + 1}: {' '.join(j['net'] for j in jobs)}")
+        if a.setup:
+            # both ends of every leg, flooded without a cap (no turn rule, the fixed copper hard): the
+            # test a run makes only after negotiate() says "walled in" -- a room bigger than BLOCK_CAP
+            # passes the run's own capped pre-check and is found an iteration later (board1 R_XB r9:
+            # AUD_TX's 8536-cell pocket, 6 min into each variant)
+            for jb_ in jobs:
+                d_ = G.blocked_end(jb_, cap=0)
+                if d_:
+                    print("\n".join(maze.Grid.blocked_lines(d_)))
+                    setup_shut.append(f"leg {stage + 1} {d_['net']} ({d_['end']})")
+                else:
+                    print(f"   {jb_['net']}: its ends meet" + (" (from the previous end: the earlier legs are "
+                                                                 "not routed in --setup)" if stage else ""))
+            continue
         G.last = None                     # a stage that walls on its first pass leaves no "last" of its own
         reach_rows, clock, stopped, itn = {}, [time.monotonic(), 0.0], [], [0]
 
@@ -1801,6 +1831,16 @@ def main():
             for x, y, _r, _s in vv:
                 G.mark(f"via spacing round {n}'s via at {at_(x, y)} (laid by leg {stage + 1})")
                 G.block(["via"], G.disc(x, y, 0.8))
+
+    if a.setup:
+        t_ = time.monotonic() - t0
+        if setup_shut:
+            print(f"SETUP FAIL ({t_:.0f} s): {len(setup_shut)} leg end(s) shut in: {'; '.join(setup_shut)} -- a run "
+                  "of this spec stops BLOCKED (exit 4); open the wall named above, or lift it in the spec's terms")
+            return 4
+        print(f"SETUP PASS ({t_:.0f} s): the spec parses, the set-up builds, and every leg's ends meet against the "
+              "fixed copper (legs after the first are judged without the earlier legs' copper)")
+        return 0
 
     def width_runs(cells):
         """A run's cells split by the width they were routed at: a field's own "width" inside it,

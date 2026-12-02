@@ -1290,6 +1290,17 @@ its docstring. What the spec has to be told:
   In5 source, so the first four launched variants were all BLOCKED SOURCE in set-up. The fix and the check
   that proves it (it flags the refilled copy and passes the fixed one): `tmpWork/R_XB/r6/terms/prep_term.py`
   and `check_term.sh`.
+  **The pre-check is `netgroup.py --setup`, not a flood of your own.** It parses the spec and builds the
+  grid exactly as the run does (pours, field bans, exit lanes, kept copper, prelaid legs), then floods both
+  ends of every leg WITHOUT a cap. It negotiates nothing, searches no route, writes and moves aside no plan,
+  and is not on the ledger, so it runs on a spent group too. Exit 0 means every leg's ends meet, 4 means one
+  is shut in, named with its wall, and 1 means the spec was refused at parse. Legs after the first are judged
+  without the earlier legs' copper. Run it on every spec before its round or terms variant, on the prepped
+  copy (`bgwait.py run --name su_<V> -- tools/kpy tools/route/netgroup.py --board <copy> <spec> --setup`).
+  TRAP (board1 R_XB, 2026-12-02): a hand-made pre-check passed what the run then refused four times (r4, r6
+  terms, r8, r9 terms). In r9, 7 of 9 terms variants were refused at parse ("two legs share stage") and 2 were
+  BLOCKED SOURCE after 6 minutes. The run's own capped test (`BLOCK_CAP` 4000 states) misses a closed pocket
+  bigger than that, here 8536 cells.
 - **A via site kept open for a later group is a wall for this one.** A reserved site beside a column of
   sites closed the only way north out of a pocket; the track it shut in went 32 mm round. Before fixing
   sites, draw every track that must pass BETWEEN them, lane by lane.
