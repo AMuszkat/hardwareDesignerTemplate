@@ -1080,12 +1080,174 @@ class Grid:
                     goals=len(gs), free_goals=len(gfree), other=other, other_closed=oclosed,
                     edge=sorted(edge), wall=rows(wall), via=rows(viaw), no_via=no_via)
 
+    def hemmed_end(self, jb, cap=60000):
+        """Is an end of this job HEMMED -- what blocked_end()'s floods cannot see, having no turn rule
+        and no lanes: a source that arrives with a heading ("start_dir", its kept track's), or a goal
+        with "goal_dirs", or an end inside a lane ("cross_square": the headings a cell admits), from
+        which route()'s own steps -- 45 degrees a turn at most, the corner rule, the lanes, a via
+        resetting the heading -- never reach the other end.  A best-first flood toward the other
+        end, given up as "not hemmed" past `cap` (cell, layer, heading) states: a pocket that big is
+        a room, not an end, so the check never stops a net route() could lay.  None, or a
+        report shaped as blocked_end()'s with hemmed=True and "heading".  It needs no negotiation, so
+        a run finds it before its first iteration, as it does a shut-in end.  TRAP (board1 R_LSJ r1,
+        r2, 2026-12-04): BOOT_MODE1's kept In5 stub (its heading) and LED_ACT's In5 start (a
+        cross_square lane) each ended a tier-C round within 5 minutes ("not shut in ... the
+        45-degree rule at one of its ends"), both after a set-up PASS; a run stops at the first
+        such net, so each cost a round of its own."""
+        if not (self.diagonal and self.only45):
+            return None
+        import heapq
+        net = jb["net"]
+        L = self.layers
+        xd = {k: (self.xdir_net.get(k, {}).get(net) if self.xdir_net.get(k, {}).get(net) is not None
+                  else self.xdir.get(k)) or None for k in L}
+        sd, gd = jb.get("start_dir") or 0, tuple(jb.get("goal_dirs") or ())
+        ss, gs, goals = self._job_ends(jb)
+        if not sd and not gd and not any(xd[k] and c in xd[k] for c, k in ss + gs):
+            return None
+        own = self._own_ro(net)
+        vm = jb.get("via_mask")
+        okl = [k for k in L if k in jb["allowed"]]
+        nx, ny = self.nx, self.ny
+        MOVES = ((1, 0, 1), (1, 1, 2), (0, 1, 3), (-1, 1, 4), (-1, 0, 5), (-1, -1, 6), (0, -1, 7), (1, -1, 8))
+        opp = lambda h: ((h + 3) % 8) + 1
+
+        def free(c, k):
+            if self.static[k][c]:
+                return False
+            f = self.fix[k][c]
+            return not (f and not (f == 1 and c in own["fixed"][k]))
+
+        def corner(c, k):
+            if self.static[k][c] and (not self.static_exact or self.snon[k][c]):
+                return False
+            f = self.fix[k][c]
+            return not (f and not self.fix_exact and not (f == 1 and c in own["fixed"][k]))
+
+        def lane(c, k, fh):
+            m = xd[k]
+            return not m or c not in m or fh in m[c]
+
+        def via_free(c):
+            return free(c, "via") and (vm is None or vm[c])
+        wall = {}
+
+        def note(c, k, why=None):
+            if why:
+                key = ("lane", why, None)
+            elif self.static[k][c]:
+                t = self.why[k].get(c) if self.why is not None else None
+                key = ("obstacle" if t is not None else "unnamed",
+                       self.labels[t] if t is not None else "a static obstacle (no label)", None)
+            else:
+                n2 = next((n2 for n2, o2 in self.own.items() if n2 != net and c in o2["fixed"][k]), None)
+                key = ("net", f"{n2}'s own copper", n2) if n2 else ("unnamed", "fixed copper", None)
+            r = wall.setdefault(key, dict(kind=key[0], label=key[1], net=key[2], layer=k, cells=0, dist=1e9, at=None))
+            r["cells"] += 1
+            return r
+
+        def run(starts, h0, first, stop, rev):
+            """starts: [(cell, layer name)] entered with heading h0; first: the headings a first step
+            may take (None: the turn rule from h0); stop: the other end's cells.  True when the end
+            gets free, else the states it reached."""
+            org = [(c % nx, c // nx) for c, _k in starts]
+            dist = lambda i, j: min(max(abs(i - a), abs(j - b)) for a, b in org)
+            si, sj = [c % nx for c in stop], [c // nx for c in stop]
+            bb = (min(si), min(sj), max(si), max(sj)) if stop else (0, 0, 0, 0)
+            togo = lambda i, j: max(bb[0] - i, i - bb[2], 0) + max(bb[1] - j, j - bb[3], 0)
+            seen, hq = set(), []
+            for c, k in starts:
+                seen.add((c, k, h0)); heapq.heappush(hq, (0, c, k, h0, True))
+            while hq:
+                if len(seen) > cap:
+                    return True                               # a room, not an end
+                _p, c, k, h, at0 = heapq.heappop(hq)
+                i, j = c % nx, c // nx
+                for di, dj, nd in MOVES:
+                    if at0 and first is not None:
+                        if nd not in first:
+                            continue
+                    elif h:
+                        t = abs(nd - h)
+                        if min(t, 8 - t) > 1:
+                            continue
+                    ni, nj = i + di, j + dj
+                    if not (0 <= ni < nx and 0 <= nj < ny):
+                        continue
+                    nc = nj * nx + ni
+                    fh = opp(nd) if rev else nd               # the heading route() would step with
+                    if not free(nc, k):
+                        r = note(nc, k)
+                        if dist(ni, nj) * self.step < r["dist"]:
+                            r["dist"], r["at"] = dist(ni, nj) * self.step, self.xy(nc)
+                        continue
+                    cs = (j * nx + ni, nj * nx + i) if di and dj else ()
+                    if not (lane(nc, k, fh) and lane(c, k, fh) and all(lane(cc, k, fh) for cc in cs)):
+                        r = note(nc, k, f"a lane on {k} (cross_square) admits no heading {fh} here")
+                        if dist(ni, nj) * self.step < r["dist"]:
+                            r["dist"], r["at"] = dist(ni, nj) * self.step, self.xy(nc)
+                        continue
+                    if cs and not all(corner(cc, k) for cc in cs):
+                        for cc in cs:
+                            if not corner(cc, k):
+                                r = note(cc, k)
+                                if r["at"] is None:
+                                    r["dist"], r["at"] = 0.0, self.xy(cc)
+                        continue
+                    if nc in stop:
+                        return True
+                    s_ = (nc, k, nd)
+                    if s_ not in seen:
+                        seen.add(s_); heapq.heappush(hq, (togo(ni, nj), nc, k, nd, False))
+                if via_free(c):
+                    for k2 in okl:
+                        s_ = (c, k2, 0)
+                        if k2 != k and s_ not in seen and free(c, k2):
+                            seen.add(s_); heapq.heappush(hq, (togo(i, j), c, k2, 0, False))
+            return seen
+        found = None
+        lane_at = lambda ends: any(xd[k] and c in xd[k] for c, k in ends)
+        if sd or lane_at(ss):
+            got = run(ss, sd, None, set(goals), False)
+            if got is not True:
+                found = ("source", got, sd, ss)
+        if found is None and (gd or lane_at(gs)):
+            gfree = [(c, k) for c, k in gs if free(c, k)]
+            got = run(gfree, 0, {opp(d) for d in gd} if gd else None, {c for c, _k in ss}, True) if gfree else set()
+            if got is not True:
+                found = ("goal", got, gd, gfree or gs)
+        if found is None:
+            return None
+        end, states, hd, at = found
+        cells = {(c, k) for c, k, _h in states} if states else set()
+        by_layer = {}
+        for _c, k in cells:
+            by_layer[k] = by_layer.get(k, 0) + 1
+        rows = sorted(wall.values(), key=lambda r: (r["dist"], r["label"]))
+        return dict(net=net, end=end, hemmed=True, heading=hd, cap=cap,
+                    at=self.xy(at[0][0]) if at else None, layers=sorted(by_layer, key=self.layers.index),
+                    cells=len(cells), by_layer=by_layer, goals=len(gs), free_goals=len(gs), other=0,
+                    other_closed=False, edge=[], wall=rows, via=[], no_via=len(cells))
+
     @staticmethod
     def blocked_lines(d, top=6):
         """blocked_end()'s report as the block a run prints (netgroup.py, the tests)."""
         end, other = d["end"], ("goal" if d["end"] == "source" else "source")
         where = ", ".join(f"{d['by_layer'][k]} on {k}" for k in d["layers"]) or "none"
         near = f"near ({d['at'][0]:.3f}, {d['at'][1]:.3f}) mm" if d['at'] else "with NO cell of its own on the grid (its pads / goals lie off the window or under fixed copper)"
+        if d.get("hemmed"):
+            hd = d["heading"]
+            out = [f"BLOCKED {end.upper()}: {d['net']} is HEMMED at its {end}, {near} -- by the turn rule"]
+            out.append(f"   {'arriving with heading ' + str(hd) + ' (1..8 clockwise from east: its kept track)' if end == 'source' else 'goal_dirs ' + str(list(hd or []))}: "
+                       f"turning 45 degrees at most, in its lanes, it reaches {d['cells']} cell(s) ({where}) "
+                       f"and never its {other} (a closed pocket: under {d['cap']} states)")
+            for r in d["wall"][:top]:
+                out.append(f"      {r['dist']:6.3f} mm  {r['layer']:7s} {r['label']}  -- {r['cells']} refusal(s)"
+                           + (f", nearest at ({r['at'][0]:.3f}, {r['at'][1]:.3f})" if r["at"] else ""))
+            out.append("   the flood without a turn rule passes it (\"its ends meet\"); a run stops on it as \"the "
+                       "45-degree rule at one of its ends\".  Start it at the via behind its kept track (lift the "
+                       "kept segment), give it another src, or drop the goal_dirs that hem it.")
+            return out
         out = [f"BLOCKED {end.upper()}: {d['net']} is shut in at its {end}, {near}"]
         if end == "source":
             out.append(f"   from its source it reaches {d['cells']} cell(s) ({where}) and none of its "

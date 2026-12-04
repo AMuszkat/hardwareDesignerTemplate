@@ -1269,9 +1269,19 @@ its docstring. What the spec has to be told:
   turn rule, so its "not shut in" can hide a start hemmed by its own heading: a src whose `"dir"` points
   into another net's halo, with both 45-degree sides refused by the corner rule. Give every track src an
   explicit `"dir"` (its kept track's heading) and every track goal `"goal_dirs"` (within 45 degrees of the
-  kept track that leaves it). Before a round is booked, run a flood with the spec's own blocks, start
-  heading, goal_dirs and corner rule, on the base minus the lifted copper. A hemmed end retreats one kept
-  segment: lift it and flood again. A WALLED verdict under a broad via ban is a lead, not a proof. TRAP
+  kept track that leaves it). netgroup.py now makes that check itself (`maze.Grid.hemmed_end`: route()'s
+  own steps -- 45 degrees a turn at most, the corner rule, the cross_square lanes, a via onto an allowed
+  layer resets the heading -- a best-first state search from each end that has a heading, goal_dirs or a
+  lane, to the other end; "not hemmed" when it gets there or passes 60000 states, so it never blocks a
+  routable net): `--setup` reports `BLOCKED SOURCE: <net> is HEMMED`, the pocket's cells and its walls,
+  and fails; a run stops BLOCKED before its first negotiation (exit 4, no round at leg 1). The pocket is
+  not always near: LED_ACT's In5 stub end reached 49 cells between two pours and a via with no via site
+  among them. A hemmed end retreats to the via behind its kept stub: lift the stub, start the src at the
+  via (its layers as a list, no `"dir"`), set-up again; a lead-out (`extra_tracks`) runs on until its end
+  can turn -- a turn needs a cell's halo clear, not the copper gap (SPI_CE0 0.25 mm beside a parallel
+  track: hemmed until 0.38 mm past its bend). A WALLED verdict under a broad via ban is a lead, not a
+  proof. TRAP (board1 R_LSJ r1, r2, 2026-12-04): BOOT_MODE1's and LED_ACT's kept In5 stubs and SPI_CE0's
+  lead-out each ended a tier-C round within 5 minutes, after a set-up PASS that had no turn rule. TRAP
   (board1 R4 r4_lowspeed3, 2026-11-28): an F-only block with no `"vias"` walled PDM_CLK and two more into a
   pocket with no via site; GPIO21's N start sat 0.1945 mm from another net's diagonal (halo 0.2032); the
   router-free floods that sized the run passed 18/18 because they had no via ban, heading or corner rule.

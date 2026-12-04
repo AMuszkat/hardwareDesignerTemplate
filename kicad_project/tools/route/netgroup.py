@@ -1649,10 +1649,11 @@ def main():
             # passes the run's own capped pre-check and is found an iteration later (board1 R_XB r9:
             # AUD_TX's 8536-cell pocket, 6 min into each variant)
             for jb_ in jobs:
-                d_ = G.blocked_end(jb_, cap=0)
+                # then the turn rule at each end, which no flood sees (maze.Grid.hemmed_end)
+                d_ = G.blocked_end(jb_, cap=0) or G.hemmed_end(jb_)
                 if d_:
                     print("\n".join(maze.Grid.blocked_lines(d_)))
-                    setup_shut.append(f"leg {stage + 1} {d_['net']} ({d_['end']})")
+                    setup_shut.append(f"leg {stage + 1} {d_['net']} ({d_['end']}{', hemmed' if d_.get('hemmed') else ''})")
                 else:
                     print(f"   {jb_['net']}: its ends meet" + (" (from the previous end: the earlier legs are "
                                                                  "not routed in --setup)" if stage else ""))
@@ -1677,7 +1678,10 @@ def main():
         # BLOCKED: an end shut in by what this run cannot move is found here, in milliseconds, and
         # named with its wall -- not after a negotiation that can only say "walled in".  Each flood
         # stops at BLOCK_CAP states: a closed region smaller than that is a start point, not a room.
-        shut_in = [d_ for d_ in (G.blocked_end(jb_, cap=BLOCK_CAP) for jb_ in jobs) if d_]
+        # A HEMMED end (its kept track's heading or its goal_dirs leave no 45-degree way out) is the
+        # same: found here, before negotiation, not by a round that ends "the 45-degree rule at one
+        # of its ends" (board1 R_LSJ r1, r2: a tier-C round each, one net at a time).
+        shut_in = [d_ for d_ in (G.blocked_end(jb_, cap=BLOCK_CAP) or G.hemmed_end(jb_) for jb_ in jobs) if d_]
         if shut_in:
             for d_ in shut_in:
                 print("\n".join(maze.Grid.blocked_lines(d_)))
@@ -1835,7 +1839,7 @@ def main():
     if a.setup:
         t_ = time.monotonic() - t0
         if setup_shut:
-            print(f"SETUP FAIL ({t_:.0f} s): {len(setup_shut)} leg end(s) shut in: {'; '.join(setup_shut)} -- a run "
+            print(f"SETUP FAIL ({t_:.0f} s): {len(setup_shut)} leg end(s) shut in or hemmed: {'; '.join(setup_shut)} -- a run "
                   "of this spec stops BLOCKED (exit 4); open the wall named above, or lift it in the spec's terms")
             return 4
         print(f"SETUP PASS ({t_:.0f} s): the spec parses, the set-up builds, and every leg's ends meet against the "
