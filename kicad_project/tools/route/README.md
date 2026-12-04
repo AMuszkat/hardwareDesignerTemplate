@@ -1300,6 +1300,13 @@ its docstring. What the spec has to be told:
   In5 source, so the first four launched variants were all BLOCKED SOURCE in set-up. The fix and the check
   that proves it (it flags the refilled copy and passes the fixed one): `tmpWork/R_XB/r6/terms/prep_term.py`
   and `check_term.sh`.
+- **Cut a fill with `cutfill.py`, never by hand.** `tools/kpy tools/route/cutfill.py COPY --prep prep.json
+  --pro REAL.kicad_pro` (or `--layers`/`--box`) subtracts the boxes from the existing fills, fractures the
+  result, saves, and reloads to read every cut back: `CUTFILL OK` (exit 0) or `CUTFILL FAIL` (exit 3). A box
+  inside a fill makes a HOLE, and an unfractured `SetFilledPolysList()` saves the outline only: the reloaded
+  fill has neither the box nor the antipads the boolean merged in. TRAP (board1 R_LSJ r4 + D151,
+  2026-12-04): In1/In6 GND written at 1713.6 mm2 read back at 2112.1 -- solid over U1's field, so two runs
+  (113 min) counted the planes shut that the term opened; the prep's own log said "cut".
   **The pre-check is `netgroup.py --setup`, not a flood of your own.** It parses the spec and builds the
   grid exactly as the run does (pours, field bans, exit lanes, kept copper, prelaid legs), then floods both
   ends of every leg WITHOUT a cap. It negotiates nothing, searches no route, writes and moves aside no plan,
