@@ -21,7 +21,8 @@ designators" ticked -- from the schematic's own netlist
   * then the nets no pad uses any more are removed.
 
 Position, side, rotation, footprint and tracks are never touched; a reference
-on one side only is refused (add a part with addfp.py; remove one by hand).
+on one side only is refused (add a part with addfp.py; remove one by hand) --
+except a DNP symbol with no footprint, left off the board by design: skipped and named.
 Backup `<board>.schupdate-bak`, saved with pcbnew, read back; `place.py drc`'s
 schematic parity is the proof (0).
 
@@ -105,6 +106,14 @@ def main():
     # update and DRC parity skip it, and so does this.
     fps = {f.GetReference(): f for f in b.GetFootprints() if not f.GetAttributes() & pn.FP_BOARD_ONLY}
     only_sch, only_pcb = sorted(set(comps) - set(fps)), sorted(set(fps) - set(comps))
+    # A DNP symbol left off the board by design (board1's BOOT_CFG straps, D21 / D129) has
+    # nothing to update: noted, not refused. A fitted symbol missing on the board still is.
+    off = [r for r in only_sch if comps[r]["dnp"]]
+    if off:
+        print(f"schupdate: {len(off)} DNP symbol(s) not on the board, skipped: {off}")
+    only_sch = [r for r in only_sch if r not in off]
+    for r in off:
+        del comps[r]
     if only_sch or only_pcb:
         P.die(f"references on one side only -- schematic: {only_sch[:8]}, board: {only_pcb[:8]}; "
               "add with addfp.py, remove by hand, then run this again", 2)
