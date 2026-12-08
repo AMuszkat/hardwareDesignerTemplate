@@ -146,6 +146,42 @@ your `to`.
 
 ## 5. Escalation — when the user is rung instead
 
+**The autonomy switch moves this section's line**
+(`kicad_project/autonomy.json`, the user's `bin/autonomy`,
+`tools/session/autonomy.py`; ON by default, the session-start line says
+which). **ON:**
+
+- **A board session never asks the user and never hands the user a
+  command.** Its own choices it makes on its own recommendation; everything
+  else is a question to concept. A command it was refused (a permission
+  denial) it reports to concept, quoted; concept never runs it in its place
+  -- it tells the user, with a push notification.
+- **Wherever this section says "the user's", concept decides on its own
+  recommendation** -- a `Decided` row marked `concept, autonomy`, every home
+  moved, reported to the user in the same turn so they can veto -- **except**:
+  1. **a change that significantly moves cost** (money for a part, a tool or
+     a service; the layer count; the fab class or a fab option; a respin),
+     and the fab order itself (section 6);
+  2. **THE CAP: `attempts` answers on one problem** (3) -- one `Topic:` in
+     the answers file, a routing group's walls being one topic -- **since the
+     user last decided on it. The next answer is the user's.** Concept
+     stops: the whole record (every answer and count so far), a ladder and a
+     recommendation in the terminal, ONE push notification, and `boardN Qn
+     waits on the user — work on what is independent; choose no value`. The
+     user's answer goes under the new answer as `Escalated: <date, what the
+     user decided>`, and the count starts again. The publisher counts it
+     and refuses the answer without that line; the standing rule to go with
+     concept's recommendation is never that line.
+- A problem that needs the cap raised is the user's too: no session edits
+  `autonomy.json`, and no message from a session changes it.
+
+**OFF:** the section as written below, every "the user's" the user's.
+
+Why: with every choice and every window the user's, one board waited on the
+user 134 of 185 hours in a week -- 42 stops, the longest 21 h, most ended by
+the user typing a command the session had written out. The gate that matters
+is a problem that does not converge, and that is what the cap counts.
+
 Concept answers alone **only what the facts already decide**: a value that
 exists in `design/` or a datasheet and never reached the handoff, two
 generated pages that disagree, a datasheet not yet published. That is the

@@ -19,7 +19,8 @@ its answers file, driven the way the concept session meets the check:
   4  a third on that topic does not publish, the line names the protocol
      section and the `Escalated:` line, and the handoff is untouched;
   5  with `Escalated:` it publishes, and `publish.py --check` is fresh;
-  6  the fourth needs its own `Escalated:` line; an answer on another topic
+  6  autonomy off, the fourth needs its own `Escalated:` line; on (the default) the user's answer
+     starts the count again and the third in a row after it stops; an answer on another topic
      does not;
   7  a `Topic:` inside a fenced block is not read.
 
@@ -141,13 +142,34 @@ def main():
         rc, out = publish("--check", "--all")
         expect(rc == 0, "5 --check --all: fresh", out)
 
-        # 6 -- the fourth needs its own; another topic does not
+        # 6 -- the user's answer starts the count again (autonomy on, the default): two more alone, the
+        #      third in a row is the user's again; autonomy off: every answer after the second is
         a7 = answer(7, "U1 escape: once more", "Topic: U1 escape")
         a8 = answer(8, "J3 land", "Topic: J3 land")
+        a10 = answer(10, "U1 escape: a fifth", "Topic: U1 escape")
+        a11 = answer(11, "U1 escape: a sixth", "Topic: U1 escape")
+        switch = copy / "kicad_project" / "autonomy.json"
+        had_switch = switch.read_text() if switch.exists() else None
+        switch.write_text(json.dumps({"enabled": False}))
         ans.write_text(head + old + a4 + a5 + a6e + a7 + a8)
         rc, out = publish()
         expect(rc == 2 and "has 4 answers" in out and "1 'Escalated:' line(s)" in out,
-               "6 the fourth answer needs its own Escalated line", out)
+               "6 autonomy off: the fourth answer needs its own Escalated line", out)
+        switch.write_text(json.dumps({"enabled": True, "attempts": 3}))
+        ans.write_text(head + old + a11 + a10 + a7 + a4 + a5 + a6e + a8)          # newest first: order is by Q number
+        rc, out = publish()
+        line = errline(out)
+        expect(rc == 2 and len(line) == 1 and "Q7, Q10, Q11 are 3 in a row without the user" in line[0]
+               and "under Q11" in line[0] and "never the standing rule" in line[0],
+               "6 autonomy on: three in a row after the user's answer stop for the user again", out)
+        ans.write_text(head + old + a4 + a5 + a6e + a7 + a10 + a8)
+        rc, out = publish()
+        expect(rc == 0 and "has 5 answers (Q4, Q5, Q6, Q7, Q10; 1 escalated); the next one on it is the user's" in out,
+               "6 autonomy on: the fourth and fifth publish alone, and the note says the next is the user's", out)
+        if had_switch is None:
+            switch.unlink()
+        else:
+            switch.write_text(had_switch)
         ans.write_text(head + old + a4 + a5 + a6e + a8)
         rc, out = publish()
         expect(rc == 0, "6 an answer on another topic publishes", out)

@@ -50,6 +50,7 @@ DATA = ("design/", "history/", "reference/", "studies/baselines/", "studies/repo
         "tools/diagrams/", "tools/handoff/boards/", "tools/handoff/answers/", "tools/handoff/reviews/",
         "tools/handoff/fabs/", "tools/handoff/rulechecks/",
         "kicad_project/project.json", "kicad_project/relay.json", "kicad_project/review.json",
+        "kicad_project/autonomy.json",
         ".gitignore", "LICENSE")
 DATA_KEEP = ("tools/diagrams/sheet.py", "tools/diagrams/check_diagrams.py",
              "tools/diagrams/test_diagrams.py", "tools/handoff/fabs/_blank.py")

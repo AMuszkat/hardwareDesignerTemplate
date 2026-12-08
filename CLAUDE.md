@@ -36,7 +36,7 @@ Start with `design/IMPLEMENTATION.md` and the sheets in `design/diagrams/`.
 | `kicad_project/boardN_*/` | KiCad files, `QUESTIONS.md`, `REVIEW.md`, `lib/`, plans — theirs; `handoff/` — ours, generated | board session |
 | `kicad_project/tools/` | the board sessions' own tools (schematic layout and gate, footprints, board setup, placement, routing, freerouting, 3D renders) | board session |
 | `kicad_project/tools/session/`, `kicad_project/.claude/`, `kicad_project/.mcp.json`, `kicad_project/CLAUDE.md` | the hooks that enforce the walls, the board sessions' skills and MCP servers, their contract | the user (edit only at their request) |
-| `kicad_project/RELAY_PROTOCOL.md`, `kicad_project/SELF_IMPROVEMENT.md`, `project.json`, `relay.json` | the communication protocol, how a session improves the template, the session names, the relay switch | the user |
+| `kicad_project/RELAY_PROTOCOL.md`, `kicad_project/SELF_IMPROVEMENT.md`, `project.json`, `relay.json`, `review.json`, `autonomy.json` | the communication protocol, how a session improves the template, the session names, the relay switch, the review mode, the autonomy switch and its caps (`bin/autonomy`) | the user |
 | `kicad_project/tools/template/` | `giveback.py`: a template-owned fix to the template first, then merged back — both sessions | template |
 
 ## A decision is not finished until every home moves
@@ -144,9 +144,21 @@ first exchange. In short:
 - **Only the user flips the switch** (`bin/relay on|off`), or you at their
   explicit request. "Arm the relay" means: send the arming line to every live
   board session.
-- **An answer that needs a NEW decision is not yours to give alone** — anything
-  that would owe a `Decided` row, spends money, or comes back after two
-  answers. Escalate (protocol §5) and stop.
+- **The autonomy switch is ON by default** (`bin/autonomy`,
+  `kicad_project/autonomy.json`; the session-start line says which, protocol
+  §5). ON: **decide on your own recommendation** -- a `Decided` row marked
+  `concept, autonomy`, every home moved, reported in the same turn so the
+  user can veto -- **and stop for the user in two cases only**: a change that
+  significantly moves cost (money, the layer count, the fab class, a respin;
+  the fab order always), and **THE CAP: a problem that has taken `attempts`
+  answers** (3: one `Topic:`, a group's walls are one topic) since the user
+  last decided on it. At the cap: the whole record, a ladder and your
+  recommendation in the terminal, one push notification, the board told `Qn
+  waits on the user`, and nothing published on that problem until the user
+  answers -- the publisher refuses it without an `Escalated:` line quoting
+  them. A board session never asks the user; what it cannot choose comes to
+  you. OFF: an answer that would owe a `Decided` row, spends money, or comes
+  back after two answers is the user's -- escalate and stop.
 - **A group that does not close is put to the user as a ladder**: every term
   they would accept, cheapest first, and the last rung allowed -- one
   decision, one revision, the board counting every rung at once (protocol
@@ -223,6 +235,7 @@ The concept venv is `.venv` (`./setup.sh install`); matplotlib uses `Agg`.
     ./setup.sh check | new-board N slug "Title"        # machine, boards
     ./setup.sh check-public                            # before anything is pushed to a public remote
     bin/relay status                                   # relay switch and names
+    bin/autonomy status                                # autonomy switch (on by default) and its caps: attempts, extensions
 
 Sweeps run on all cores through `studies/par.py` (fork, results in job order);
 `HW_JOBS=1` forces serial — the first thing to try when a parallel number

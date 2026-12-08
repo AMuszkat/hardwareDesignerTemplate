@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The autonomy switch (ON by default):  bin/autonomy status | on | off | attempts N | extensions N
+# ON: the board never stops for the user; concept decides on its recommendation and asks the user
+# only when cost moves significantly or a problem has taken `attempts` answers.
+# See kicad_project/tools/session/autonomy.py.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec python3 "$root/kicad_project/tools/session/autonomy.py" "${@:-status}"

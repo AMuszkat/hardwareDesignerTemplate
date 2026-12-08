@@ -21,6 +21,10 @@ Files in kicad_project/, the one directory BOTH sessions may read:
   review.json   WHEN the PCB is reviewed: release (the default) or milestones,
                 per board.  Committed.  Written only by tools/session/review.py
                 (bin/review), at the user's request; `brief` prints its line.
+  autonomy.json HOW FAR the sessions go without the user, and when they stop
+                for the user: on (the default) with its caps.  Committed.
+                Written only by tools/session/autonomy.py (bin/autonomy), at
+                the user's request; `brief` prints its line.
   local.json    this machine's pcbnew interpreter (tools/kpy).  Gitignored.
   local.sessions.json  which board each session id owns (tools/boardsel.py
                 `claim`).  Gitignored.  `brief board` writes it whenever
@@ -245,6 +249,11 @@ def brief(side):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import review
         lines += review.brief_lines(side, board or None)
+    except Exception:
+        pass
+    try:
+        import autonomy
+        lines += autonomy.brief_lines(side)
     except Exception:
         pass
     if side == "board":

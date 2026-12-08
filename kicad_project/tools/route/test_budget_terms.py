@@ -610,13 +610,68 @@ class TermsWindow(unittest.TestCase):
             self.assertAlmostEqual(tok.detach()["limit"], B.TERMS_S["C"] - 1000, delta=5)
             self.assertIn("is open", said)
 
+    def setUp(self):                                      # the autonomy switch off unless a test turns it on
+        self._ext, B.autonomy_extensions = B.autonomy_extensions, lambda: 0
+
+    def tearDown(self):
+        B.autonomy_extensions = self._ext
+
     def test_after_the_window_the_table_is_written(self):
         first = dict(id=9, kind="terms", name="G", epoch=1, t=time.time() - B.TERMS_S["C"] - 5, s=900.0, jid="c@1")
         with board(self.spent(first)) as hb:
             r, said = quiet(B.gate, hb, "G", kind="terms", label="t1", jid="t1@1")
             self.assertEqual(r, ("exit", B.EXIT))
             self.assertIn("its terms count is over", said)
+            self.assertNotIn("ATTEMPTS", said)
             self.assertEqual(len(ledger(hb)["events"]), 6)
+
+    def test_autonomy_extends_a_spent_window_itself_and_counts(self):
+        """board1, 2026-12-01..08: 19 grants typed by the user, one at a time.  The switch on: the door adds a tier
+        window when a --terms job starts after the end, `extensions` times a window, then ATTEMPTS."""
+        B.autonomy_extensions = lambda: 2
+        first = dict(id=9, kind="terms", name="G", epoch=1, t=time.time() - B.TERMS_S["C"] - 600, s=900.0, jid="c@1")
+        with board(self.spent(first)) as hb:
+            tok, said = quiet(B.gate, hb, "G", kind="terms", label="t1", jid="t1@1")
+            self.assertTrue(tok, said)
+            self.assertIn("extended", said)
+            self.assertIn("extension 1 of 2", said)
+            self.assertAlmostEqual(tok.detach()["limit"], B.TERMS_S["C"], delta=5)   # a whole tier window from now
+            e = [x for x in ledger(hb)["events"] if x["kind"] == "terms_grant"]
+            self.assertEqual((len(e), e[0]["by"]), (1, "autonomy"))
+            self.assertAlmostEqual(e[0]["add"], 600 + B.TERMS_S["C"], delta=5)       # the gap is not count time
+            self.assertEqual(B.tally(ledger(hb))["rounds"], 5)                        # it gives no round
+            tok, said = quiet(B.gate, hb, "G", kind="terms", label="t2", jid="t2@1")  # inside it: no new extension
+            self.assertTrue(tok, said)
+            self.assertNotIn("extended", said)
+            self.assertEqual(sum(x["kind"] == "terms_grant" for x in ledger(hb)["events"]), 1)
+
+    def test_autonomy_stops_at_its_cap_and_sends_the_wall_to_concept(self):
+        B.autonomy_extensions = lambda: 2
+        C = B.TERMS_S["C"]
+        now = time.time()
+        first = dict(id=9, kind="terms", name="G", epoch=1, t=now - 3 * C - 60, s=900.0, jid="c@1")
+        ext = [dict(id=10 + i, kind="terms_grant", name="G", epoch=1, t=now - (2 - i) * C - 30, s=0, add=float(C),
+                    minutes=C / 60, by="autonomy", why="autonomy") for i in range(2)]
+        with board(self.spent(first, *ext)) as hb:
+            n = len(ledger(hb)["events"])
+            r, said = quiet(B.gate, hb, "G", kind="terms", label="t9", jid="t9@1")
+            self.assertEqual(r, ("exit", B.EXIT))
+            self.assertIn("2 extension(s) of the autonomy switch", said)
+            self.assertIn("ATTEMPTS", said)
+            self.assertIn("CONCEPT", said)
+            self.assertEqual(len(ledger(hb)["events"]), n)
+
+    def test_the_users_own_grant_is_not_an_autonomy_extension(self):
+        B.autonomy_extensions = lambda: 1
+        C = B.TERMS_S["C"]
+        now = time.time()
+        first = dict(id=9, kind="terms", name="G", epoch=1, t=now - 2 * C - 60, s=900.0, jid="c@1")
+        mine = dict(id=10, kind="terms_grant", name="G", epoch=1, t=now - C - 30, s=0, add=float(C), minutes=90,
+                    why="the user, 2026-12-08: 90 more")
+        with board(self.spent(first, mine)) as hb:
+            tok, said = quiet(B.gate, hb, "G", kind="terms", label="t1", jid="t1@1")
+            self.assertTrue(tok, said)
+            self.assertIn("extension 1 of 1", said)
 
     def test_a_new_epoch_has_a_new_window(self):
         old = dict(id=9, kind="terms", name="G", epoch=1, t=time.time() - 9 * 3600, s=900.0, jid="c@1")

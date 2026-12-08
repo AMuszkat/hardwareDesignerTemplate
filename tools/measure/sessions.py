@@ -528,6 +528,9 @@ def text_of(content):
     return ""
 
 
+RX_DENIAL = re.compile(r"Reason: \[([^\]]{1,60})\]")
+
+
 def ended_by(d, text):
     """What a prompt record is: who or what woke the session."""
     o = d.get("origin") or {}
@@ -573,7 +576,7 @@ def parse(path, subs=None):
     """
     subs = subs or Subcommands(None)
     S = dict(file=path, id=os.path.basename(path)[:-6], stamps=[], calls=[], unfinished=[], context={},
-             waits=[], relay=[], jobs={}, compactions=[], turns=0, cwd=None, name=None,
+             waits=[], relay=[], jobs={}, compactions=[], hand=[], turns=0, cwd=None, name=None,
              cost_usd=None, tokens=dict(output=0, input=0, cache_read=0, cache_creation=0),
              versions=set(), skipped_lines=0)
     asked = set()        # tool_use ids a PreToolUse hook answered "ask" for
@@ -666,6 +669,9 @@ def parse(path, subs=None):
             if results:
                 tr = d.get("toolUseResult") if isinstance(d.get("toolUseResult"), dict) else {}
                 pd = d.get("permissionDecision") if isinstance(d.get("permissionDecision"), dict) else {}
+                if d.get("toolDenialKind"):       # the auto-mode classifier (or a rule) refused the call
+                    m = RX_DENIAL.search(str(d.get("toolUseResult") or ""))
+                    S["hand"].append(dict(t=now, kind="denial", reason=safe(m.group(1)) if m else "(no reason)"))
                 for x in results:
                     c = pending.pop(x.get("tool_use_id"), None)
                     if not c:
@@ -688,6 +694,8 @@ def parse(path, subs=None):
                 text = text_of(content)
                 o = d.get("origin") or {}
                 what = ended_by(d, text)
+                if text.lstrip().startswith("<bash-input>"):     # a command the user typed with `!`
+                    S["hand"].append(dict(t=now, kind="command"))
                 w = None
                 if idle and prev is not None and now > prev:
                     w = dict(t0=prev, t1=now, ended_by=what, cause=CAUSE.get(what), job=None, event=None,
@@ -1028,6 +1036,13 @@ def summarise(S, T, role):
                 row["waits"] += 1
 
     comp = [c for c in S["compactions"] if a <= c["t"] <= b]
+    hand = {}
+    for e in S["hand"]:
+        if a <= e["t"] <= b:
+            row = hand.setdefault(iso(e["t"])[:10], dict(commands=0, denials=0, reasons={}))
+            row["commands" if e["kind"] == "command" else "denials"] += 1
+            if e["kind"] == "denial":
+                row["reasons"][e["reason"]] = row["reasons"].get(e["reason"], 0) + 1
     return dict(
         id=S["id"][:8], role=role, start=iso(a), end=iso(b), span_s=b - a,
         seconds={c: sec[c] for c in CLASSES},
@@ -1057,6 +1072,9 @@ def summarise(S, T, role):
                      key=lambda r: -r["seconds"]),
         stops=[dict(t=iso(v["t"]), hours=v["s"] / 3600.0, cause=v["cause"])
                for v in sorted(stops.values(), key=lambda v: v["t"])],
+        hand=[dict(day=k, commands=v["commands"], denials=v["denials"],
+                   reasons=", ".join(f"{r} x{n}" for r, n in sorted(v["reasons"].items())))
+              for k, v in sorted(hand.items())],
         context=dict(mean_tokens=S["context"].get("mean", 0.0), max_tokens=S["context"].get("max", 0)),
         relay=relay_tables(S, T, role),
         compactions=dict(n=len(comp), idle=sum(1 for c in comp if c["idle"]),
@@ -1346,6 +1364,16 @@ def render(R):
             L += [f"**{lab[s['id']]}**", ""]
             L += table(["class", "ended by (a stop: its error)", "waits", "hours"],
                        [[LABEL[r["cause"]], r["ended_by"], r["n"], h(r["seconds"])] for r in s["waits"]], right={2, 3})
+
+    rows = [[lab[s["id"]], r["day"], r["commands"], r["denials"], r["reasons"]]
+            for s in R["sessions"] for r in s.get("hand", [])]
+    if rows:
+        L += ["**The user's hand** -- commands the user typed into a session with `!`, and tool calls the "
+              "permission layer refused (the auto-mode classifier's reason in brackets), per UTC day. With the "
+              "autonomy switch on (`bin/autonomy`) a board session's row should be empty: a command typed for it "
+              "is a wall the session should have sent to concept, and a refusal is a rule the contract or the "
+              "tool has to carry.", ""]
+        L += table(["session", "day", "typed commands", "refused calls", "reasons"], rows, right={2, 3})
 
     L += ["## 10. Model usage", "",
           "\"Context\" is what one request carried in (input, cache read and cache write tokens): every request "

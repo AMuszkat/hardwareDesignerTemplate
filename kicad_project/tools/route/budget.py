@@ -142,6 +142,12 @@ rows of a table that CLOSED on a scratch copy, and the table starts from the loo
   B 45 min, C 90 min); every variant started in it is ended at its end, and one that gave no
   answer by then is "closes": null.  Start them together -- the cores are idle while a
   question travels, and a window used one variant at a time is a window wasted.
+  THE WINDOW EXTENDS ITSELF, COUNTED: with the autonomy switch on (tools/session/autonomy.py,
+  the user's `bin/autonomy`; the default) a --terms job started after the window's end adds one
+  more tier window, `extensions` times a window (2), on the ledger as a `terms_grant` `by:
+  autonomy`.  The session starts the job itself and asks nobody.  After the last extension the
+  door prints ATTEMPTS: write the table and the wall -- to concept -- and take the next group;
+  only concept asks the user, when a problem reaches its cap of answers.
   A spent group's PRE-CHECK (each spec's nets alone, shut ends = 0) is a --terms job too: the
   router refuses a spent group's run outside one (BUDGET SPENT), so a "plain job, no --group"
   pre-check cannot run.  Pre-check every spec before the variants -- a race that ends BLOCKED
@@ -923,12 +929,33 @@ def gate(board_dir, name, nets=None, kind="run", matched=False, limit=None, labe
             span = TERMS_S[g["tier"]] + t.get("terms_grant", 0.0)
             t0 = min((x["t"] for x in t["terms"]), default=now)
             left = t0 + span - now
-            if left <= 1:
-                print(f"BUDGET SPENT -- {key}: its terms count is over ({dur(span)} from "
-                      f"{time.strftime('%H:%M', time.localtime(t0))}, every variant side by side). A variant that "
-                      f"gave no answer in it is `\"closes\": null` in routing/terms/{key}.json: write the table, "
-                      f"then `route.py wall {key}`.", file=sys.stderr)
-                sys.exit(EXIT)
+            if left <= 1:                                 # the window is over: the autonomy switch may add one
+                allow = autonomy_extensions()
+                used = sum(1 for x in g["events"] if x["kind"] == "terms_grant" and x.get("by") == "autonomy"
+                           and x.get("epoch", 1) == ep and x["t"] >= t0)
+                if used < allow:
+                    add = float(TERMS_S[g["tier"]])
+                    g["events"].append(dict(t=now, kind="terms_grant", name=key, epoch=ep, id=len(g["events"]) + 1,
+                                            s=0, add=round(max(0.0, -left) + add, 1), minutes=round(add / 60.0, 1),
+                                            by="autonomy", why=f"autonomy: extension {used + 1} of {allow} of the "
+                                            f"window opened {time.strftime('%m-%d %H:%M', time.localtime(t0))} "
+                                            f"(kicad_project/autonomy.json)"))
+                    L.dirty = True
+                    span, left = span + max(0.0, -left) + add, add
+                    print(f"budget: {key} -- terms window extended {dur(add)} by the autonomy switch (extension "
+                          f"{used + 1} of {allow}; kicad_project/autonomy.json). On the ledger. After the last one "
+                          f"the group writes its wall, to concept.")
+                else:
+                    print(f"BUDGET SPENT -- {key}: its terms count is over ({dur(span)} from "
+                          f"{time.strftime('%H:%M', time.localtime(t0))}, every variant side by side"
+                          + (f", {used} extension(s) of the autonomy switch included" if used else "") + "). A "
+                          f"variant that gave no answer in it is `\"closes\": null` in routing/terms/{key}.json: "
+                          f"write the table, then `route.py wall {key}`."
+                          + (f"\nATTEMPTS -- the wall goes to CONCEPT and you take the next group. Do not ask the "
+                             f"user for a grant and do not write one out for them: only concept asks the user, when "
+                             f"a problem reaches its cap of answers (tools/session/autonomy.py)."
+                             if allow else ""), file=sys.stderr)
+                    sys.exit(EXIT)
             e = dict(base, id=len(g["events"]) + 1, s=None, limit=round(left, 1), pid=None if jid else os.getpid())
             if jid:
                 e["jid"] = jid
@@ -1686,10 +1713,28 @@ def lay_rows(TT):
 GRANT_MAX_MIN = 90                                       # one grant at most a tier-C window again
 
 
+def autonomy_extensions():
+    """Terms windows a spent group may add BY ITSELF, per window: tools/session/autonomy.py (the user's switch,
+    `bin/autonomy`; on by default, 2).  0 when the switch is off or cannot be read -- then every extension is the
+    user's `grant`, as before.  TRAP (board1, 2026-12-01..08): with every extension the user's, the session wrote
+    out 19 `grant` commands and 21 `--terms` launches for the user to type and waited 88 h on them."""
+    try:
+        import importlib.util
+        f = Path(__file__).resolve().parents[1] / "session" / "autonomy.py"
+        spec = importlib.util.spec_from_file_location("hw_autonomy", f)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return int(m.extensions())
+    except Exception:
+        return 0
+
+
 def cmd_grant(board_dir, key, minutes, why):
     """`budget.py grant <group> <minutes> --why "<the user's answer, quoted>"`: THE USER extends this epoch's terms
-    window.  A session never runs it on its own judgement: the ledger keeps the quote, and `route.py budget` shows
-    the grant beside the window.  It adds no round and none of the group's time -- only minutes to a count that
+    window, over and above what the autonomy switch adds by itself (autonomy_extensions: the tool extends a spent
+    group's window on its own, counted, when a `--terms` job starts after it ended).  A session never runs `grant`,
+    never asks the user for it and never writes it out for the user to type: the ledger keeps the quote, and
+    `route.py budget` shows the grant beside the window.  It adds no round and none of the group's time -- only minutes to a count that
     the window cut off (board1 R1, 2026-11-28: the ceiling's two knots, each owing its own site-exchange row by
     crossing_rows, showed at the window's end; the user gave 45 min)."""
     hb = home(board_dir)

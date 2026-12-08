@@ -2209,7 +2209,14 @@ has moved. `budget.py`'s docstring is the manual; in short:
   `route.py budget routing/X_spec.json --before "N: what"` enters N rounds the group was given before the
   ledger existed (a board that takes the budget up mid-routing); it only ever adds.
 - **`BUDGET SPENT` (exit 76)** is not an error to work round. What is left is the terms count, its
-  table, and the wall:
+  table, and the wall. **The terms window extends itself, counted**: with the user's autonomy switch on
+  (`tools/session/autonomy.py`; the default) a `--terms` job started after the window's end adds one tier
+  window, `extensions` (2) times a window, on the ledger as a `terms_grant` `by: autonomy`; the session
+  starts it itself and asks nobody. After the last one the door prints `ATTEMPTS`: the table, the wall
+  (to concept), the next group. `budget.py grant` is the user's own command -- never run it, never ask
+  for it, never write it out for the user. TRAP (board1, 2026-12-01..08): every extension was the
+  user's, so the session wrote out 19 `grant` commands and 21 `--terms` launches for the user to type
+  and waited 134 of 185 hours on them.
 
       python3 tools/bgwait.py run --group <group> --terms --name <variant> -- <one variant on a scratch copy>
       python3 tools/route/budget.py terms <group>          # routing/terms/<group>.json: TERMS OK, or what it lacks

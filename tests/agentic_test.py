@@ -912,6 +912,7 @@ def stage_script(name, script, timeout=1800):
 SCRIPT_STAGES = [
     ("wall", "test_wall.py", False),
     ("rev-mode", "test_review_mode.py", False),
+    ("autonomy", "test_autonomy.py", False),
     ("bashguard", "test_bashguard.py", False),
     ("bgwait", "test_bgwait.py", False),
     ("budget", "test_budget.py", False),

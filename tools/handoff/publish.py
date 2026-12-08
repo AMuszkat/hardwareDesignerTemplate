@@ -157,6 +157,19 @@ _ESCALATED = re.compile(r"^\s*\**escalated\**\s*:\**\s*(\S.*?)\s*$", re.I)
 FINDING_CHECK = re.compile(r"^\s*(?:[-*]\s*)?\**Check\s+((?:RV|[A-Z])\d+(?:\.\d+)*)\**\s*:\**\s*([A-Za-z][A-Za-z ]*?)\s*\|\s*(\S.*?)\s*$")
 
 
+def autonomy_policy():
+    """(on, attempts) from the user's autonomy switch (kicad_project/tools/session/autonomy.py). Unreadable: (False,
+    3) -- the stricter rule, every answer after a topic's second the user's."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "hw_autonomy", os.path.join(ROOT, "kicad_project", "tools", "session", "autonomy.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return bool(m.enabled()), int(m.attempts())
+    except Exception:
+        return False, 3
+
+
 def answer_topics(text):
     """The answers of an answers file, in file order, as
     [{"heading", "topic" (normalised, or None), "escalated" (bool)}].
@@ -687,11 +700,21 @@ class Board:
         The contract (RELAY_PROTOCOL.md section 5) sends a question that comes
         back after two answers to the user. Nothing enforced it, and a board
         got seven answers in five hours on one escape, each a narrow allowance
-        that failed. So an answer names its `Topic:`, and a topic may hold two
-        answers without an `Escalated:` line -- the third, and every one after
-        it, needs one (counted, not ordered: answers on a topic minus the
-        escalated ones is at most two, so a file kept newest-first reads the
-        same). An answer that is ALREADY in the published 07_answers.md
+        that failed. So an answer names its `Topic:`, and the answers on a
+        topic are counted against the user's autonomy switch
+        (kicad_project/tools/session/autonomy.py, `bin/autonomy`):
+
+          ON (the default), attempts = N (3): in question order, N answers in
+          a row without an `Escalated:` line do not publish -- the Nth is the
+          user's. An `Escalated:` answer is the user's own input on the
+          problem and starts the count again: concept answers alone until the
+          problem has again taken N-1 answers.
+          OFF: a topic may hold two answers without an `Escalated:` line --
+          the third, and every one after it, needs one (counted, not
+          ordered: answers on a topic minus the escalated ones is at most
+          two).
+
+        An answer that is ALREADY in the published 07_answers.md
         without a topic is the old format and only a note: a live project
         keeps publishing. A NEW answer without a topic blocks -- otherwise
         leaving the line out would be the way round the check."""
@@ -712,10 +735,35 @@ class Board:
                 block.append(f"{self.answers_rel}: '## {a['heading'][:60]}' names no topic -- add a line "
                              f"'Topic: <the problem it belongs to>' under the heading, reusing an existing "
                              f"topic when the question is the same problem coming back (topics so far: {known})")
+        auto, cap = autonomy_policy()
         for t, rows in topics.items():
             open_ = [a for a in rows if not a["escalated"]]
-            q = ", ".join(a["heading"].split(" ")[0].rstrip(",:") for a in rows)
-            if len(open_) > 2:
+            qn = lambda a: a["heading"].split(" ")[0].rstrip(",:")          # noqa: E731
+            q = ", ".join(qn(a) for a in rows)
+            if auto:
+                rows = sorted(rows, key=lambda a: int((re.match(r"Q(\d+)", a["heading"]) or [0, 0])[1]))
+                q = ", ".join(qn(a) for a in rows)
+                run, over = [], None
+                for a in rows:
+                    run = [] if a["escalated"] else run + [a]
+                    if len(run) >= cap and over is None:
+                        over = list(run)
+                esc = len(rows) - len(open_)
+                if over:
+                    block.append(f"{self.answers_rel}: topic '{t}' has {len(rows)} answers ({q}) and {esc} "
+                                 f"'Escalated:' line(s) -- {', '.join(qn(a) for a in over)} are {cap} in a row "
+                                 f"without the user, and a problem that takes {cap} answers is the user's "
+                                 f"(RELAY_PROTOCOL.md section 5; the cap is `bin/autonomy attempts`): stop, put "
+                                 f"the record and a ladder to the user, then add 'Escalated: <date, what the user "
+                                 f"decided>' under {qn(over[-1])} -- the user's own answer on THIS problem, never "
+                                 f"the standing rule to go with your recommendation")
+                elif len(rows) >= cap - 1:
+                    left = cap - 1 - len(run)
+                    notes.append(f"answers: topic '{t}' has {len(rows)} answers ({q}"
+                                 + (f"; {esc} escalated" if esc else "") + "); "
+                                 + (f"{left} more without the user, then " if left else "") + "the next one on it "
+                                 "is the user's: escalate first, and it carries an 'Escalated:' line")
+            elif len(open_) > 2:
                 block.append(f"{self.answers_rel}: topic '{t}' has {len(rows)} answers ({q}) and "
                              f"{len(rows) - len(open_)} 'Escalated:' line(s) -- a question that comes back "
                              f"after two answers goes to the user (RELAY_PROTOCOL.md section 5): escalate, "

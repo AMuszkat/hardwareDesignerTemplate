@@ -200,6 +200,30 @@ def main():
     check(ev.get("board") == "board2" and ev.get("verdict") == "CHANGES" and ev.get("must_fix") == 3
           and ev.get("answers") == ["Q5", "Q6"] and ev.get("rev") == 12, f"relay_event: {ev}")
 
+    # the user's hand: a command typed with `!`, a call the permission layer refused
+    import json as _json
+    with tempfile.TemporaryDirectory(prefix="sessions-hand-") as tmp:
+        path = os.path.join(tmp, "h.jsonl")
+        recs = [
+            dict(type="user", timestamp="2026-01-05T09:00:00.000Z", message=dict(role="user", content="go")),
+            dict(type="assistant", timestamp="2026-01-05T09:00:05.000Z",
+                 message=dict(id="m1", role="assistant", usage={},
+                              content=[dict(type="tool_use", id="t1", name="Bash", input=dict(command="x"))])),
+            dict(type="user", timestamp="2026-01-05T09:00:06.000Z", toolDenialKind="automode-blocked",
+                 toolUseResult="Error: Permission for this action was denied. Reason: [Some Rule]. If you",
+                 message=dict(role="user", content=[dict(type="tool_result", tool_use_id="t1", is_error=True,
+                                                         content="denied")])),
+            dict(type="assistant", timestamp="2026-01-05T09:00:09.000Z",
+                 message=dict(id="m2", role="assistant", usage={}, content=[dict(type="text", text="run this")])),
+            dict(type="user", timestamp="2026-01-06T07:00:00.000Z",
+                 message=dict(role="user", content="<bash-input> tools/x.py grant </bash-input>")),
+        ]
+        with open(path, "w") as fh:
+            fh.write("\n".join(_json.dumps(dict(r, uuid=f"h{i}")) for i, r in enumerate(recs)) + "\n")
+        H = M.parse(path)["hand"]
+        check([e["kind"] for e in H] == ["denial", "command"] and H[0].get("reason") == "Some Rule",
+              f"the user's hand: one denial (Some Rule) then one typed command expected, {H}")
+
     if fails:
         for f in fails:
             print("  " + f)

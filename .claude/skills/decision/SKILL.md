@@ -16,10 +16,16 @@ the steps in this order; each one feeds the next.
 
 ## 0. Is it yours to make?
 
-Only the user makes a new decision. If it came from a board session's
-question, from a study result that would commit the design, or from your own
-recommendation, put the options and your recommendation in front of the user
-and stop until they choose (relay on: `RELAY_PROTOCOL.md` §5).
+**The autonomy switch says** (`bin/autonomy status`; ON by default,
+`RELAY_PROTOCOL.md` §5). ON: a decision that came from a board session's
+question, a study result or your own recommendation is yours -- the row says
+`concept, autonomy`, and the turn's report names it so the user can veto --
+unless it significantly moves cost (money, the layer count, the fab class, a
+respin; the fab order always), or the problem is at the cap (`attempts`
+answers on its topic since the user last decided): those you put in front of
+the user, options and recommendation, with a push notification, and stop
+until they choose. OFF: only the user makes a new decision; put the options
+and your recommendation in front of them and stop.
 
 **A part that replaces another, or removes a circuit, is checked against
 what the old one did, not only against the problem it solves.** List every

@@ -103,7 +103,9 @@ searching for.
 by its size (`tools/route/budget.py`; `route.py budget`), and at `BUDGET
 SPENT` what is left is the terms count, its table, and `route.py wall
 <group>` -- the question, written from the ledger and the table -- and then
-the next group.**
+the next group.** The terms window extends ITSELF, counted (the autonomy
+switch, below): you start every `--terms` job yourself, and at `ATTEMPTS`
+the table and the wall are all that is left.
 
 **And the question carries the next terms, already counted -- the tool
 refuses a wall without them.** You know what binds -- a spacing, a layer the
@@ -147,9 +149,10 @@ with no net on copper.
 
 **A turn ends for one of four things:** a blocking question rung with
 nothing independent left; a review requested and its `Meanwhile:` work
-STARTED, not only named, or nothing independent left; a decision, fab order
-or render engine only the user can give; a checkpoint the user asked for
-("stop after R3"). Never to ask for a go-ahead: when the next step is yours
+STARTED, not only named, or nothing independent left; a fab order or render
+engine only the user can give (and, with the autonomy switch OFF, a
+decision); a checkpoint the user asked for ("stop after R3"). Never to ask
+for a go-ahead: when the next step is yours
 under this file and the handoff, take it in the same turn. "Nothing to
 decide — say continue" costs a prompt and the idle time before it (one
 board: 7 of 17 prompts were a bare go-ahead, an hour idle in eight). A job
@@ -167,6 +170,47 @@ Evidence a plan or a question cites — a solver's results, a log — is kept in
 the board folder (`tmpWork/`, `routing/`), never only in `/tmp`, which a
 reboot clears. With that, the user may start a fresh session for a new
 routing group and lose nothing.
+
+## Autonomy: you never stop for the user — concept does, at the cap
+
+**The autonomy switch is ON unless the user turned it off**
+(`kicad_project/autonomy.json`, the user's `bin/autonomy`; the session-start
+line says which, with its two caps). ON:
+
+- **You never end a turn to ask the user, and you never write out a command
+  for the user to run** -- a `budget.py grant`, a `bgwait.py run --terms`
+  launch, a script of them. A turn that ends on "run this" waits until the
+  user next looks (one board: 134 of 185 hours in a week waiting on the user,
+  42 stops, 41 ended by the user typing a command the session had written
+  for them, the longest 21 h).
+- **What is yours, you choose** -- your copper, your tools, the order of your
+  groups, a move the handoff already allows, which closing row to lay -- on
+  your own recommendation, and you log it in the plan file (what, why, what
+  it rules out). Never a question, never a pause.
+- **Everything else is a question to CONCEPT, never to the user**: a term, a
+  rule, a part, a net, a layer's use, an approval of any kind.
+  `QUESTIONS.md`, one ring, and on with what is independent. Concept decides
+  it on its own recommendation, or takes it to the user; `Qn waits on the
+  user` only ever comes from concept.
+- **A spent group still counts its terms, and you start the jobs yourself**,
+  each `bgwait.py run --group G --terms ...` its own command. When the
+  window is over the budget tool adds a tier window itself, `extensions`
+  times a window, on the ledger (`by: autonomy`), and says so. When it prints
+  `ATTEMPTS`, the count is over: write the table, `route.py wall G` -- to
+  concept -- and take the next group. `budget.py grant` is the user's own
+  command: never run it, never ask for it.
+- **A command that is refused** (a permission denial, a hook) is not handed
+  to the user and not tried another way round: quote the refusal in a
+  question to concept and carry on with what is independent. Concept never
+  runs it for you; it tells the user.
+- **Only concept stops for the user**: for a change that significantly moves
+  cost, for the fab order, and at THE CAP -- `attempts` answers on one
+  problem since the user last decided on it (the publisher counts them; a
+  group's walls are one problem). That is where a problem that does not
+  converge reaches the user, once, with its whole record.
+
+OFF: a decision is the user's and ends your turn, and a terms window is
+extended only by the user's own `budget.py grant`.
 
 ## Workers: one bounded task each, and none of them waits
 

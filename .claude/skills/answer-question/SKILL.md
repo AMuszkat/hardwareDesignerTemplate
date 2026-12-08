@@ -24,6 +24,22 @@ has to ask.
 
 ## 2. Is it the facts' to decide, or the user's?
 
+**First: the autonomy switch** (`bin/autonomy status`; ON by default,
+protocol §5). ON, what this step calls "the user's" is yours to decide on
+your own recommendation (the `decision` skill, the row marked `concept,
+autonomy`, reported so the user can veto) -- **except** a change that
+significantly moves cost, and **the cap**: find the question's `Topic:` in
+`tools/handoff/answers/boardN.md` and count its answers since the last
+`Escalated:` line. If this one would be number `attempts` (3) in a row, it is
+the user's: stop, put the whole record, a ladder and your recommendation in
+the terminal, send one `PushNotification`, ring `boardN Qn waits on the user
+— work on what is independent; choose no value`, and publish nothing on that
+problem until they answer. Their answer is the `Escalated: <date, what the
+user decided>` line; the standing rule to go with your recommendation never
+is. A board's report of a command it was refused is not a question to
+answer: tell the user, with a push, and never run it for the board. OFF:
+this step as written.
+
 Answer alone only what the facts already decide: a value that exists in
 `design/` or a datasheet and never reached the handoff; two generated pages
 that disagree; a datasheet not yet published.
