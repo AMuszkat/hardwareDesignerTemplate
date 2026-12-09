@@ -38,14 +38,19 @@ THE POLICIES, for a blocked net that has at least one leg-waller:
          the wallers go round it.
 A stage that stalls (plateau, STUCK, the timeout, no solution) under `pull`, and holds a leg an earlier
 pull put there: the pull is undone (and every move after it) and that net is pushed instead, once a net.
-A net of several legs keeps its leg order: only the blocked leg moves, and never before its predecessor.
+A net of several legs keeps its leg order.  A move that would put the blocked leg in or before the stage of
+its own earlier leg brings that leg ALONG: each earlier leg no longer before its successor gets a new stage of
+its own just before it (pull DBG_UART_RX#2 into stage 8 with its #1 in 9: #1 to a new stage just before 8).
+Should that map be one this run has already tried, the other move is taken: the leg-wallers go LATER, each
+one's last leg before the blocked stage into the blocked leg's stage (negotiated together; its later legs
+after it, each in a new stage of its own).  Only when no move keeps the order is the run refused (exit 5).
 Stage numbers stay 0..n-1 without a gap; the order of the nets in the spec is never changed.
 
 EXIT CODES (the last line of RESTAGE.md says the same in words):
   0  closed: the router exited 0 on DIR/final.spec.json (iteration NN's spec; its plan is the router's)
   2  usage, or a spec it cannot read
   5  BLOCKED and no stage can open it: the net, the place and every wall with its kind are named
-     (only reserves / the board wall it, or the move would put a leg before its predecessor)
+     (only reserves / the board wall it, or no move -- along, later -- keeps every net's leg order)
   6  a stage stalled and no move is left: the stage and its contested nets are named
   7  a cycle: the move leads to a stage map this run has already tried
   8  the router did not negotiate (refused, a usage error, a crash): nothing was learnt, the row is
@@ -247,6 +252,9 @@ def classify(spec, m, b, stage):
         if wn is None:
             walls.append((w, "board", None))
             continue
+        if wn == net:                                     # its own earlier leg: the leg order, not a stage
+            walls.append((w, "own", None))
+            continue
         early = sorted(s for (n, k), s in m.items() if n == wn and s < stage)
         if early:
             walls.append((w, "leg", early[0]))
@@ -263,6 +271,7 @@ def classify(spec, m, b, stage):
 
 def walls_text(walls, full=False):
     legs = [f"{short(w)}/s{s}" for w, k, s in walls if k == "leg"]
+    own = [short(w) for w, k, s in walls if k == "own"]
     res = [short(w) for w, k, s in walls if k == "reserve"]
     other = [f"{w} [{k}]" for w, k, s in walls if k in ("board", "spec")]
     out = []
@@ -270,31 +279,82 @@ def walls_text(walls, full=False):
         out.append("legs " + " ".join(legs))
     if res:
         out.append("reserves " + " ".join(res))
+    if own:
+        out.append("its own earlier leg")
     if other:
         out.append(("; ".join(other)) if full else f"{len(other)} board/spec wall(s)")
     return "; ".join(out) if out else "no wall named"
 
 
-def apply_move(m, key, target, policy):
-    """The new map (not yet renumbered) or a Stop(5) when the leg would pass its predecessor."""
-    net, k = key
-    new = dict(m)
-    if policy == "push":
-        for kk in new:
-            if new[kk] >= target:
-                new[kk] += 1
-    new[key] = target
-    if k and new[(net, k - 1)] >= target:
-        raise Stop(5, f"{short(net)}: leg {k + 1} cannot go to stage {target} ({policy}): its leg {k} "
-                      f"is in stage {m[(net, k - 1)]} and a net's legs keep their order")
+def _renumber(new):
     rank = {s: i for i, s in enumerate(sorted(set(new.values())))}
     return {kk: rank[s] for kk, s in new.items()}
 
 
-def decide(spec, rep, policy, pushed, moves, load_before):
+def _before(new, s, skip):
+    """A new stage of its own just before stage s (between s and the stage below it)."""
+    lower = [v for kk, v in new.items() if v < s and kk not in skip]
+    return (s + max(lower)) / 2 if lower else s - 1
+
+
+def _after(new, s, skip):
+    """A new stage of its own just after stage s."""
+    upper = [v for kk, v in new.items() if v > s and kk not in skip]
+    return (s + min(upper)) / 2 if upper else s + 1
+
+
+def apply_move(m, key, target, policy):
+    """-> (the new map renumbered 0..n-1, [(leg, from, to)] of the earlier legs that came along).
+    pull: the leg into stage `target`; push: a new stage of its own just before it.  Each earlier leg of
+    the net that would no longer be before its successor goes to a new stage of its own just before it.
+    Stop(5) only when the order cannot be kept (a map that breaks check_map)."""
+    net, k = key
+    new = {kk: float(s) for kk, s in m.items()}
+    new[key] = _before(new, float(target), {key}) if policy == "push" else float(target)
+    moved = []
+    for j in range(k - 1, -1, -1):
+        if new[(net, j)] < new[(net, j + 1)]:
+            break
+        new[(net, j)] = _before(new, new[(net, j + 1)], {(net, j)})
+        moved.append(j)
+    out = _renumber(new)
+    bad = check_map(out)
+    if bad:
+        raise Stop(5, f"{short(net)}: leg {k + 1} to stage {target} ({policy}) keeps no order: " + "; ".join(bad))
+    return out, [(j, m[(net, j)], out[(net, j)]) for j in reversed(moved)]
+
+
+def move_later(m, net, now, wallers):
+    """The other move: each leg-waller's last leg before stage `now` goes INTO `now`, negotiated with the
+    blocked leg; that waller's later legs follow, each in a new stage of its own after its predecessor.
+    -> (the new map renumbered, [(waller, leg, from, to)]), or Stop(5) when no order is kept."""
+    new = {kk: float(s) for kk, s in m.items()}
+    recs = []
+    for w in wallers:
+        early = sorted(k for (n, k), s in m.items() if n == w and s < now)
+        if not early:
+            continue
+        wk = early[-1]
+        new[(w, wk)] = float(now)
+        nlegs = 1 + max(k for (n, k) in m if n == w)
+        for j in range(wk + 1, nlegs):
+            if new[(w, j)] > new[(w, j - 1)]:
+                break
+            new[(w, j)] = _after(new, new[(w, j - 1)], {(w, j)})
+        recs.append((w, wk))
+    out = _renumber(new)
+    bad = check_map(out)
+    if bad or not recs:
+        raise Stop(5, f"{short(net)}: no leg-waller can go later in order: " + ("; ".join(bad) or "none"))
+    return out, [(w, wk, m[(w, wk)], out[(w, wk)]) for w, wk in recs]
+
+
+def decide(spec, rep, policy, pushed, moves, load_before, seen=()):
     """What the report asks for.  -> (new spec, cells of the RESTAGE.md row, the move records)
-    or raises Stop(5 | 6 | 8)."""
+    or raises Stop(5 | 6 | 8).  `seen`: the frozen maps this run has tried; a move that leads back to one
+    gives way to the other move (along first, then later) before the run calls it a cycle."""
     m = stage_map(spec)
+    seen = [list(map(list, x)) if not isinstance(x, list) else x for x in seen]
     if rep["state"] == "blocked":
         if rep["stage"] is None:
             raise Stop(8, "BLOCKED before any leg began: the set-up stopped the run, not a stage")
@@ -310,12 +370,35 @@ def decide(spec, rep, policy, pushed, moves, load_before):
                             + walls_text(walls, full=True))
                 continue
             pol = "push" if key[0] in pushed else policy
-            new = apply_move(cur, key, target, pol)
-            recs.append({"net": key[0], "leg": key[1], "policy": pol, "from": now, "to": new[key],
-                         "end": b["end"], "at": b["at"]})
-            cells.append((short(b["net"]) + f" {b['end']} {at}", walls_text(walls),
-                          f"{pol} {short(key[0])}" + (f"#{key[1] + 1}" if key[1] else "")
-                          + f": stage {now} -> {new[key]}" + (" (new)" if pol == "push" else "")))
+            tag = short(key[0]) + (f"#{key[1] + 1}" if key[1] else "")
+            cands, why = [], []
+            try:                                          # 1: the leg moves, its earlier legs along
+                new, along = apply_move(cur, key, target, pol)
+                txt = f"{pol} {tag}: stage {now} -> {new[key]}" + (" (new)" if pol == "push" else "") + "".join(
+                    f", its #{j + 1} {f} -> {t} (new, along)" for j, f, t in along)
+                cands.append((new, txt, [{"net": key[0], "leg": key[1], "policy": pol, "from": now, "to": new[key],
+                                          "target": target, "along": [list(x) for x in along],
+                                          "end": b["end"], "at": b["at"]}]))
+            except Stop as e:
+                why.append(e.text)
+            lw = [spec_key(spec, w) for w, k, s in walls if k == "leg"]
+            try:                                          # 2: the leg-wallers go later, into its stage
+                new, later = move_later(cur, key[0], now, lw)
+                txt = "; ".join(f"later {short(w)}" + (f"#{wk + 1}" if wk else "") + f": stage {f} -> {t} "
+                                f"(with {tag})" for w, wk, f, t in later)
+                cands.append((new, txt, [{"net": w, "leg": wk, "policy": "later", "from": f, "to": t,
+                                          "for": [key[0], key[1]], "end": b["end"], "at": b["at"]}
+                                         for w, wk, f, t in later]))
+            except Stop as e:
+                why.append(e.text)
+            if not cands:
+                raise Stop(5, "; ".join(why))
+            pick = next((c for c in cands if [list(x) for x in frozen(c[0])] not in seen), cands[0])
+            if pick is not cands[0]:
+                pick = (pick[0], pick[1] + " (the first move repeats a tried map)", pick[2])
+            new, txt, rr = pick
+            recs.extend(rr)
+            cells.append((short(b["net"]) + f" {b['end']} {at}", walls_text(walls), txt))
             cur = new
         if dead:
             raise Stop(5, "; ".join(dead))
@@ -331,7 +414,7 @@ def decide(spec, rep, policy, pushed, moves, load_before):
                     before = load_before(mv["iter"])
                     bm = stage_map(before)
                     key = (mv["net"], mv["leg"])
-                    new = apply_move(bm, key, mv["to"], "push")
+                    new, _ = apply_move(bm, key, mv.get("target", mv["to"]), "push")
                     rec = {"net": key[0], "leg": key[1], "policy": "push", "from": bm[key], "to": new[key],
                            "undoes": mv["iter"], "end": mv.get("end"), "at": mv.get("at")}
                     cell = ("-", names, f"undo iteration {mv['iter']}'s pull, push {short(key[0])}: stage "
@@ -440,7 +523,7 @@ def run(a, cmd):
             row(md, head + ["-", "-", "-"])
             return finish(0, f"closed at iteration {it} after {len(st['moves'])} move(s); final.spec.json")
         try:
-            spec, cells, recs = decide(spec, rep, a.policy, st["pushed"], st["moves"], load_before)
+            spec, cells, recs = decide(spec, rep, a.policy, st["pushed"], st["moves"], load_before, st["seen"])
         except Stop as e:
             row(md, head + [" ".join(short(b["net"]) for b in rep["blocked"]) or "-", "-", "none"])
             return finish(e.code, f"iteration {it}: {e.text}")

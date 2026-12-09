@@ -125,6 +125,10 @@ def loop(spec, seq, policy="pull", extra=(), tmp=None, cont=False):
     return r.returncode, st, wd, tmp, r.stdout + r.stderr
 
 
+def smap_of(spec):
+    return {(n if k == 0 else f"{n}#{k + 1}"): s for (n, k), s in restage.stage_map(spec).items()}
+
+
 def smap(path):
     m = restage.stage_map(json.load(open(path)))
     return {(n if k == 0 else f"{n}#{k + 1}"): s for (n, k), s in m.items()}
@@ -200,12 +204,32 @@ def t_closes_on_iteration_3():
         assert md.count("\n| ") == 4 and "RESULT exit 0" in md, md
 
 
-def t_cycle_exit7():
+def t_knot_goes_together():
+    """Two nets that wall each other: iteration 2's push would repeat iteration 1's map, so the other move is
+    taken -- the waller goes later, into the blocked net's stage -- and the pair is negotiated together."""
     S = spec_of([["B"], ["A"]])
     seq = [(head(0, ["B"]) + head(1, ["A"]) + blk("A", "goal", ["B"]), 4),
-           (head(0, ["A"]) + head(1, ["B"]) + blk("B", "goal", ["A"]), 4)]
+           (head(0, ["A"]) + head(1, ["B"]) + blk("B", "goal", ["A"]), 4),
+           (head(0, ["A", "B"]) + ["wrote /x/G.plan.json"], 0)]
     code, st, wd, tmp, out = loop(S, seq, "push")
-    assert code == 7 and st["iter"] == 2 and "cycle" in st["last"] and "iteration 1" in st["last"], (code, out)
+    assert code == 0 and st["iter"] == 3 and "later A" in st["records"][1]["move"], (code, out)
+    assert "repeats a tried map" in st["records"][1]["move"] and smap(os.path.join(wd, "final.spec.json")) == {"A": 0, "B": 0}
+
+
+def t_cycle_when_every_move_was_tried():
+    """Both moves lead to tried maps: decide returns the first, and the run's own cycle test (exit 7) ends it."""
+    S = spec_of([["B"], ["A"]])
+    rep = restage.parse_log("\n".join(head(1, ["A"]) + blk("A", "goal", ["B"])), 4)
+    first, _, _ = restage.decide(S, rep, "push", [], [], None)
+    other, _, _ = restage.decide(S, rep, "push", [], [], None, [list(map(list, restage.frozen(restage.stage_map(first))))])
+    assert restage.stage_map(other) == {("A", 0): 0, ("B", 0): 0}
+    seen = [list(map(list, restage.frozen(restage.stage_map(x)))) for x in (first, other)]
+    again, cells, _ = restage.decide(S, rep, "push", [], [], None, seen)
+    assert restage.stage_map(again) == restage.stage_map(first) and "repeats" not in cells[0][2]
+    seq = [(head(0, ["B"]) + head(1, ["A"]) + blk("A", "goal", ["B"]), 4),
+           (head(0, ["A"]) + head(1, ["B"]) + blk("B", "goal", ["A"]), 4)]
+    code, st, wd, tmp, out = loop(spec_of([["B"], ["A"]]), seq + [(head(0, ["A", "B"]) + stall("plateau", ["A", "B"]), 1)], "push")
+    assert code == 6, (code, out)                                                    # together, stalled: the end
 
 
 def t_reserves_only_exit5():
@@ -222,15 +246,49 @@ def t_leg_order():
     S = spec_of([["M", "A"], ["B"], [("M", 1), "C"]])
     rep = restage.parse_log("\n".join(head(2, ["M", "C"]) + blk("M", "goal", ["B"])), 4)
     new, _, recs = restage.decide(S, rep, "pull", [], [], None)
-    assert restage.stage_map(new)[("M", 1)] == 1 and recs[0]["leg"] == 1
+    assert restage.stage_map(new)[("M", 1)] == 1 and recs[0]["leg"] == 1 and recs[0]["along"] == []
     invariants(S, new, moved=[("M", 1)])
+    # walled by A, in M#1's own stage: M#1 comes ALONG, into a new stage of its own just before (pull)
     rep = restage.parse_log("\n".join(head(2, ["M", "C"]) + blk("M", "goal", ["A"])), 4)
-    for policy in ("pull", "push"):
-        try:
-            restage.decide(S, rep, policy, [], [], None)
-            raise AssertionError("a leg passed its predecessor")
-        except restage.Stop as e:
-            assert e.code == 5 and "keep their order" in e.text, e.text
+    new, cells, recs = restage.decide(S, rep, "pull", [], [], None)
+    assert smap_of(new) == {"M": 0, "A": 1, "M#2": 1, "B": 2, "C": 3}, smap_of(new)
+    assert recs[0]["along"] == [[0, 0, 0]] and "its #1 0 -> 0 (new, along)" in cells[0][2], (recs, cells)
+    invariants(S, new, moved=[("M", 0), ("M", 1)])
+    new, cells, recs = restage.decide(S, rep, "push", [], [], None)
+    assert smap_of(new) == {"M": 0, "M#2": 1, "A": 2, "B": 3, "C": 4}, smap_of(new)
+    invariants(S, new, moved=[("M", 0), ("M", 1)])
+
+
+def t_d159_pull_brings_leg1_along():
+    """board1 LSJd159r1 iteration 2 (2026-12-09), in small: RX#2 (stage 3) walled by TX (stage 1) and the
+    reserve NWP; RX#1 is in stage 2.  The pull refused with exit 5 after 21 min; now RX#1 comes along."""
+    S = spec_of([["P"], ["TX"], ["RX"], [("RX", 1)], ["NWP"], [("NWP", 1)]])
+    rep = restage.parse_log("\n".join(head(3, ["RX"]) + blk("RX", "goal", ["TX", "NWP"], rows=[
+        (0.15, "B.Cu", "TX's own copper", 66), (0.65, "B.Cu", "NWP's own copper", 14)], pre=True)), 4)
+    new, cells, recs = restage.decide(S, rep, "pull", [], [], None)
+    assert smap_of(new) == {"P": 0, "RX": 1, "TX": 2, "RX#2": 2, "NWP": 3, "NWP#2": 4}, smap_of(new)
+    invariants(S, new, moved=[("RX", 0), ("RX", 1)])
+    # here both moves give one map (nothing lies between TX and RX#1).  With Q between them they differ, and
+    # with the along map already tried the waller goes LATER instead, into RX#2's stage
+    S = spec_of([["P"], ["TX"], ["Q"], ["RX"], [("RX", 1)], ["NWP"], [("NWP", 1)]])
+    rep = restage.parse_log("\n".join(head(4, ["RX"]) + blk("RX", "goal", ["TX", "NWP"], pre=True)), 4)
+    first, _, _ = restage.decide(S, rep, "pull", [], [], None)
+    assert smap_of(first) == {"P": 0, "RX": 1, "TX": 2, "RX#2": 2, "Q": 3, "NWP": 4, "NWP#2": 5}, smap_of(first)
+    seen = [list(map(list, restage.frozen(restage.stage_map(first))))]
+    new, cells, recs = restage.decide(S, rep, "pull", [], [], None, seen)
+    assert recs[0]["policy"] == "later" and recs[0]["net"] == "TX" and "repeats a tried map" in cells[0][2], (recs, cells)
+    assert smap_of(new) == {"P": 0, "Q": 1, "RX": 2, "TX": 3, "RX#2": 3, "NWP": 4, "NWP#2": 5}, smap_of(new)
+    invariants(S, new, moved=[("TX", 0)])
+
+
+def t_later_keeps_the_wallers_order():
+    """The later move on a waller of two legs: its leg before the blocked stage goes into it, and its own
+    next leg (in that stage) follows into a new stage of its own after it."""
+    S = spec_of([["W"], ["X", ("W", 1)], ["C"]])
+    m = restage.stage_map(S)
+    new, recs = restage.move_later(m, "X", 1, ["W"])
+    assert {(n if k == 0 else f"{n}#{k + 1}"): s for (n, k), s in new.items()} == {"X": 0, "W": 0, "W#2": 1, "C": 2}, new
+    assert not restage.check_map(new) and recs == [("W", 0, 0, 0)]
 
 
 def t_stall_after_pull_becomes_push():
@@ -317,7 +375,9 @@ def replay(spec, log, code, policy="pull"):
     except restage.Stop as e:
         print(f"exit {e.code}: {e.text}")
         return e.code
-    invariants(S, new, moved=[(r["net"], r["leg"]) for r in recs])
+    moved = [(r["net"], r["leg"]) for r in recs] + [(r["net"], j) for r in recs for j, f, t in r.get("along", [])]
+    moved += [tuple(r["for"]) for r in recs if "for" in r]
+    invariants(S, new, moved=moved)
     for c in cells:
         print(f"blocked {c[0]}\n   walls: {c[1]}\n   move: {c[2]}")
     print("invariants hold: stages 0..n-1, every leg kept, leg and net order kept, nothing else moved")

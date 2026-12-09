@@ -3145,6 +3145,16 @@ tools/route/test_restage.py` (14 tests, a stub runner, no router); board1 tmpWor
 (5) The first real round (board1 R1 round R): on one half every pull closed the first stage again in 80..120 s, four nets
 moved in three runs; on the other a pull ended `stopped` at the iteration cap with two nets left -- that row is null,
 not a stall: give a seeded variant fewer, longer runs. Spend a round on DEPTH (two starts x three runs), not on six starts.
+- **TRAP: a pull that would put a net's later leg before its earlier one is not a refusal -- the earlier legs come
+along** (board1 R_LSJ D159, 2026-12-09). Round LSJd159r1 spent 21 min to end `exit 5: DBG_UART_RX: leg 2 cannot go to
+stage 8 (pull): its leg 1 is in stage 9`: RX#2 was walled by DBG_UART_TX (stage 8), and restage refused the one move the
+router asked for. Now `apply_move` takes each earlier leg that would no longer be before its successor to a new stage of
+its own just before it (RX#1 9 -> 8 new, RX#2 with TX); if that map was already tried this run, the other move is taken
+(`later`: each leg-waller's last leg before the blocked stage goes into it, its later legs after it); exit 5 only when
+neither keeps every net's leg order. A net's own earlier leg is never a waller (`own`). The stall-undo re-push carries
+the same legs along. **PROOF:** `python3 tools/route/test_restage.py` (17 tests: d159_pull_brings_leg1_along,
+later_keeps_the_wallers_order, knot_goes_together, cycle_when_every_move_was_tried); the real log replayed offline,
+board1 tmpWork/R_LSJ/d157terms/d159/run_d159r1/replay_fix.txt and iter03_preview.spec.json.
 - **TRAP: a relaxed rule area's edge is read from the board, and a self-check of it tests every pair both ways** (board1
 R4 exits, 2026-11-27). A lay script modelled the first-mm area's north edge at one y for the whole part; west of one x
 the outline steps 0.5 mm, and a lane legal in the model sat 0.11 mm from a via. The fix passed a point-wise self-check
