@@ -3161,6 +3161,10 @@ neither keeps every net's leg order. A net's own earlier leg is never a waller (
 the same legs along. **PROOF:** `python3 tools/route/test_restage.py` (17 tests: d159_pull_brings_leg1_along,
 later_keeps_the_wallers_order, knot_goes_together, cycle_when_every_move_was_tried); the real log replayed offline,
 board1 tmpWork/R_LSJ/d157terms/d159/run_d159r1/replay_fix.txt and iter03_preview.spec.json.
+- **TRAP: `restage.py` refuses a spec whose stages are not 0..N-1** (exit 2 in 0 s, `spec: stages [0, 1, 3, ...] are
+not 0..10`). A spec cut down for a copy where some nets were laid as fixed copper keeps the survivors' stage numbers,
+gaps and all. Renumber the stages in order (same relative order, nothing else touched) before the run. board1 R_LSJ
+t8 2026-12-09, LSJt8r1 -> LSJt8r1b. **PROOF:** the renumbered spec starts (`restage.py` passes its `check_map`).
 - **TRAP: a relaxed rule area's edge is read from the board, and a self-check of it tests every pair both ways** (board1
 R4 exits, 2026-11-27). A lay script modelled the first-mm area's north edge at one y for the whole part; west of one x
 the outline steps 0.5 mm, and a lane legal in the model sat 0.11 mm from a via. The fix passed a point-wise self-check
