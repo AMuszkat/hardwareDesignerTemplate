@@ -2288,6 +2288,11 @@ has moved. `budget.py`'s docstring is the manual; in short:
     the row's state -> a plan (vias and rips only) -> `planclr` on a scratch copy; a row with a
     finding is `closes: null` with the finding in its note, and the model gets the missing test
     before the next count. PROOF: planclr's item list is empty for the row's plan.
+    TRAP 2 (board1 R_LSJ, Q166/Q167 / D161, 2026-12-09): a flood count spaced every net at the
+    Default clearance (SE_50/DDR_DIFF need twice it) and laid each source via without testing it on
+    the layers the path did not use; its rung-1 FIT went to concept, the router plateaued on it for
+    64 min, and the honest recount (class clearance, the larger of two classes; every via tested on
+    all layers it crosses) left 3 nets in that order. A count model's FIT is accepted only with both.
   - **A row's plan laid on the real board carries the copper its copy lifted, as `rips` / `ripvias`.**
     A row is routed on a copy with its terms' copper removed; on the real board that copper is still
     there and `apply`'s check reads it as obstacles. TRAP (board1 R4legA, 2026-11-30): apply 1 CHECK
