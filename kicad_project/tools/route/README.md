@@ -1307,6 +1307,12 @@ its docstring. What the spec has to be told:
   fill has neither the box nor the antipads the boolean merged in. TRAP (board1 R_LSJ r4 + D151,
   2026-12-04): In1/In6 GND written at 1713.6 mm2 read back at 2112.1 -- solid over U1's field, so two runs
   (113 min) counted the planes shut that the term opened; the prep's own log said "cut".
+- **`route.py apply` and `rip` refill every zone on the board they write** (`fill_zones()`), so on a terms
+  copy cut with `cutfill.py` they silently close the granted openings. After an apply or rip on a cut copy,
+  cut again (or intersect each fill with the cut copy's fill, by zone uuid, no refill) and read the areas
+  back: they must not grow. TRAP (board1 R_LSJ t8, 2026-12-09): a fixed partial plan applied on the cut copy
+  g21 grew In1/In6/In8 GND from 1699/1519/1533 to 1935/1927/1932 mm2, and the set-up (16 min) found
+  BT_UART_RX's source shut by a fill the term had cut.
   **The pre-check is `netgroup.py --setup`, not a flood of your own.** It parses the spec and builds the
   grid exactly as the run does (pours, field bans, exit lanes, kept copper, prelaid legs), then floods both
   ends of every leg WITHOUT a cap. It negotiates nothing, searches no route, writes and moves aside no plan,
