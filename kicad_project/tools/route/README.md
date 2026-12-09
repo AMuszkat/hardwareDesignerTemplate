@@ -2293,6 +2293,13 @@ has moved. `budget.py`'s docstring is the manual; in short:
     the layers the path did not use; its rung-1 FIT went to concept, the router plateaued on it for
     64 min, and the honest recount (class clearance, the larger of two classes; every via tested on
     all layers it crosses) left 3 nets in that order. A count model's FIT is accepted only with both.
+    TRAP 3 (board1 R_LSJ, rev 241, 2026-12-09): a count of the group's HARD nets alone closed (its
+    plan passed `route.py check`), but the router's set-up on that plan found 6 ends of the group's
+    OTHER nets walled by it (POR_B, RTC_RESET_B, PMIC_SCL/SDA at U100, EEPROM_NWP at J1): the count
+    had laid its vias and jogs on their only escapes. WAY AROUND: before a count of a subset, reserve
+    one legal escape (via + link) for every other end of the group in its pins' field (`--seq
+    @res.json`, the reservation laid first), and run the router's `netgroup --setup` on the count's
+    plan before calling the row closed. PROOF: SETUP PASS on the copy with the plan laid.
   - **A row's plan laid on the real board carries the copper its copy lifted, as `rips` / `ripvias`.**
     A row is routed on a copy with its terms' copper removed; on the real board that copper is still
     there and `apply`'s check reads it as obstacles. TRAP (board1 R4legA, 2026-11-30): apply 1 CHECK
