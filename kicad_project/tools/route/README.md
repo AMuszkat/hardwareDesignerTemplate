@@ -72,6 +72,24 @@ typed, else inside the board folder (`routing/R1.json`).
   copper (net-tied polygons, which no option can remove) then kills every shift -- five U100 shifts DEAD for that
   reason. A shift that carries a stage is its own base board (parts, vias, track ends and polygon vertices
   translated, then place.py check and a DRC diff against the base), counted as a separate solve.
+- **`partalts.py` -- every legal site of a small part (any pin count), as a sitesolve option group.**
+  `tools/kpy tools/route/partalts.py --board COPY REF BOX OUT.json --rots 0,90,180,270 --sides F,B --path x0,y0,x1,y1
+  --end NETS --join NETS [--companion CREF:CPAD@PAD] [--viabars SPEC] [--workers N]`: each pad's net is a moving END
+  (its centre and axis become a key's end) or a JOIN (own copper within --joinreach, a new via into its inner fill or
+  a short inner link to it, or an L); a companion (a decoupler) is placed at its pad with a straight link; courtyards,
+  other pads, lanes, pad copper and the attached stubs (excluded unless --keep-attached) are tested per position.
+  Output = the old `alts.py` format (+ `ends`, `joins`, `companions`, `attached`) for mkspec scripts. TRAP (board1 R_LSJ
+  r242, 2026-12-10): `alts.py` scanned every track, via and fill per position with pcbnew `Contains` on one core --
+  R102 4 rots x 2 sides at 0.1 mm never finished (> 2 h a rotation; 608 coarse positions took 14 min 19 s), so the
+  R102 group of sitesF was silently EMPTY. partalts: 0.5 mm grid index, analytic link tests, fill by ray/edge parity
+  (Contains only on a degenerate edge), a fork pool by column: the same 608 positions in 0.4 s (identical results),
+  all 55,328 in 11 s on 22 workers. PROOF: `tools/kpy tools/route/test_partalts.py` (synthetic 4-layer board; 2-pin
+  and 5-pin + companion; positions = brute force (`--brute`, no index), parallel = serial).
+  TRAP (2026-12-10): a memo keyed coarser than its query (Contains keyed on the 0.1 um, the query in nm) answers a
+  point with its neighbour's result, so a pool's output depends on which positions each worker searched before --
+  parallel != serial one run in two. A memo's key IS the query (the integer nm Contains is given); prove it by
+  running the parallel case several times, not once. LIMIT: one flat --clr (0.1016), not the net classes' clearances --
+  a site may be lost (never a wrong one: sitesolve gen re-checks every option).
 - **The shape gate judges a net on a layer only once it has a track there** (`shape.py`: 'a net with no track on this
   layer has only pads'). A plan that gives a net its FIRST track on a layer can be failed for a notch that was there
   before (board1: a ring capacitor's unlinked power via 0.10 mm from its pad, shown when C63's link went in). Fix the
