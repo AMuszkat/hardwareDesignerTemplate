@@ -63,6 +63,11 @@ typed, else inside the board folder (`routing/R1.json`).
   pulled, INFEASIBLE when N > slots; `--board-test` adds board1's identity with the r10c count). Its pair index
   found 1557 conflicts the r10c script's index had missed (cells inflated by the via radius only): the counts held,
   but a candidate pair is queried at 2 x via radius + clearance.
+  TRAP (board1 R_LSJ r242 sitesD, 2026-12-10): a RIP option with no re-lay closes a count by deleting a net the
+  board still needs -- 55/55 that ripped three U100 rail links, and the chosen vias then walled every re-lay. An
+  option that removes copper carries its re-lay in the same option (`add`: the new segs/vias), one option per
+  re-lay variant in a `one` group with the keep-as-is variant; a ripped signal net's ends become keys of the count
+  (ends that move with the option). PROOF: lay the result's re-lays on scratch before calling the count closed.
 - **The shape gate judges a net on a layer only once it has a track there** (`shape.py`: 'a net with no track on this
   layer has only pads'). A plan that gives a net its FIRST track on a layer can be failed for a notch that was there
   before (board1: a ring capacitor's unlinked power via 0.10 mm from its pad, shown when C63's link went in). Fix the
