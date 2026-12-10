@@ -4,6 +4,7 @@ once, under the board's own rules and exit-lane gate.  A count, never a plan: it
 
     tools/kpy tools/route/sitesolve.py gen --board COPY SPEC.json OUT.json[.gz]
               [--pull NAME:D ...] [--drop NAME ...] [--line NAME ...] [--gate assign|plan|strict]
+              [--nodom] [--pairs] [--refcheck N|all]
     tools/.venv/bin/python tools/route/sitesolve.py solve CANDS.json[.gz] OUT.json
               [--free BALL,..] [--freeany] [--gnd new|old|off] [--gate G] [--need N] [--atmost N]
               [--time S] [--workers N]
@@ -49,15 +50,54 @@ WHAT-IF TERMS (each named in the spec, chosen on the command line, so a table ro
   --line NAME     "lines": {NAME: {"net", "layer", "dir": "v"|"h", "at": [lo, hi], "span": [a, b],
                   "grid", "width"}} -- a straight line of that net whose position is a VARIABLE (one of
                   the legal positions on the grid; the solver picks it with the sites).
+OPTIONS (in the solve, not on the command line): "options": {NAME: {"cost", "group", "remove": [SEL..],
+  "add": [ITEM..], "drop": [KEY..]}}, "option_groups": {G: "one"|"atmost1"} -- named booleans the
+  solver chooses, each at its cost.  SEL matches fixed copper by "net" (a regex), "kind" (track, via,
+  pad), "layer", "ref", "at" [x, y], "box" (any point; "all": every point), "outside" (not wholly
+  inside that box); ITEM is {"kind": "pad", "net", "layers", "rect"} | {"kind": "seg", "net", "layer",
+  "a", "b", "width"} | {"kind": "via", "net", "at", "d"?, "drill"?}.  A site that fails only on removable
+  copper NEEDS one of its options on; on added copper, that option off.  An option's added copper that
+  hits fixed copper kills it ("dead"), hits removable copper needs that removal, hits another option's
+  copper excludes it; its tracks and vias shut exit lanes like any site.  "drop" meets a key without a
+  site.  An end may carry "opt_on" / "opt_off" [names] (it exists only with / without them) and
+  "shift" [dx, dy] (a part moved by an option).  Stitches and lines treat an option's copper as fixed.
 
 SOLVE (CP-SAT, tools/.venv): at most one site a net; no two conflicting items; the EXIT GATE of the
 lanes (exitlane.evaluate's: assign -- every ring-1 ball's straight lane free and every ring-2 ball
 matched to a free lane of its own; plan -- assign and each ring-2 ball's planned lane free; strict --
 no lane shut), except the balls --free names (or --freeany chooses, each a cost); GND (--gnd new: a
 site with no GND via within reach needs a chosen new stitch within reach; old: only the vias there; off:
-ignored).  Objective: nets sited, then fewest freed balls, then fewest stitches, then link length.
+ignored).  Objective: nets sited, then fewest freed balls, then fewest stitches, then link length
+(--cost45 W: a 45-degree link costs W x 0.01 mm).  With options: keys met (sited or dropped), then the
+options' cost plus --freecost C (default 20) a freed ball, then stitches, then length; --forbid P,..
+keeps every option whose name starts with P off.
 Prints OPTIMAL / INFEASIBLE / FEASIBLE-at-limit, the nets sited and failing, the freed balls, and writes
 the sites (via, link, stitch, line position, matching) as JSON.
+
+CONFLICTS (gen's last step, `conf`, run by gen itself in tools/.venv -- numpy is not in KiCad's Python; the
+listing and the conflict step each run over every core, a fork pool, HW_SITESOLVE_JOBS caps it):
+  * the relation is conflict_ref() term for term, vectorised (Conf) over a grid hash; --refcheck N|all
+    compares N items' whole neighbour sets with the scalar one and exits 3 on any difference.
+  * RUNS, not pairs: a's later neighbours are cut into runs [a, l, r], each l..r one group's items (a
+    key's sites, a line's places) with no live non-neighbour between.  A group holds one item at most,
+    so a run is ONE clique, x_a + sum x[l..r] <= 1 -- exactly its pairs.  solve writes it as a 3-literal
+    clause over a per-group ladder G(l) = sum of the group's live x with id >= l (linear equalities at
+    the run ends only): (not x_a) or (not G(l)) or G(after r).  solve --pairs writes every pair instead
+    (the reference); gen --pairs also writes the pairs into the file.  EXACT: the same constraints.
+  * DOMINANCE (--nodom turns it off): site b is dropped when a site a of the SAME KEY, within
+    spec dom_window ids (120) and dom_reach mm (0.11), has every conflict b has or fewer (N(a) <= N(b),
+    the whole relation, stitches and lines included), shuts no lane b does not (blocks subset), needs
+    no option b does not (needs, as clauses, subset), costs no more (len <= and no 45 where b has none,
+    so for every --cost45 >= 0), and, GND on in the spec, needs no stitch or is covered by every
+    stitch that covers b; ties by the lower id.  SOUND for every solve term (--free, --freeany,
+    --gate, --gnd, --forbid, --need, --atmost): in any solution with b chosen, a in its place is a
+    solution at no more cost -- no chosen item conflicts with a (N(a) <= N(b)), the gate, the needs and
+    the stitches are monotone, and the key's count is unchanged; "a no worse than b" is a strict
+    partial order, so every dropped site has a live one no worse (chains end at a maximal one).  The
+    optimum and an INFEASIBLE are therefore those of the full model; only WHICH of equal sites is
+    reported can differ.  Not reduced: two sites of different keys, a site against a stitch or a line.
+  PROOF on board1 R_LSJ spec_B_r35only (2026-12-10): the old file's 95,318,973 pairs restricted to the
+  live sites = the runs expanded (61,373,437), id for id (tmpWork/R_LSJ/r242/perf/compare_old.py).
 
 TABLE: ROWS.json = [{"label", "gen": [gen terms], "solve": [solve terms], "cost": "..."}]; each distinct
 gen is run once (par.cmap, kpy), each row solved in parallel, and DIR/table.tsv written:
@@ -65,14 +105,17 @@ terms | sited/N | failing nets | cost | status | solve file.  RUN: one row, the 
 DIR by a hash of the spec, the board file and the gen terms.
 
 PROOF: tools/route/test_sitesolve.py -- a synthetic board whose count is known by hand (k of N, one more
-with a polygon pulled, INFEASIBLE when N > slots) and, given board1's scratch copy, the identity with the
-r10c count it replaces.
+with a polygon pulled, INFEASIBLE when N > slots), a dense case where runs, pairs and runs + dominance give
+one optimum and one INFEASIBLE and the vectorised relation equals the scalar one item for item, and, given
+board1's scratch copy, the identity with the r10c count it replaces.
 """
+import bisect
 import collections
 import gzip
 import hashlib
 import json
 import math
+import re
 import os
 import shlex
 import subprocess
@@ -193,6 +236,269 @@ class Idx:
         return out
 
 
+# ---------------------------------------------------------------------------------------- parallel, vectorised
+def item_bb(it, VR):
+    pts = [tuple(it["via"])] if "via" in it else []
+    for q in it["segs"]:
+        pts += [tuple(q[0]), tuple(q[1])]
+    return (min(p[0] for p in pts) - VR, min(p[1] for p in pts) - VR,
+            max(p[0] for p in pts) + VR, max(p[1] for p in pts) + VR)
+
+
+def conflict_ref(p, q, OK, vsep, VR):
+    """two items exclude each other (the scalar reference; Conf.conflict is it vectorised, --refcheck compares)"""
+    same = p["net"] == q["net"]
+    if same and (("line" in p and "line" in q and p["line"] == q["line"])
+                 or ("end" in p and "end" in q and p.get("key", p["net"]) == q.get("key", q["net"]))):
+        return False                       # one of them at most, by the model
+    if same and "via" in p and "via" in q and math.hypot(p["via"][0] - q["via"][0], p["via"][1] - q["via"][1]) < 1e-6:
+        return False                       # two ends of one net may share one via
+    a1, a2 = p["_bb"], q["_bb"]
+    k = OK(p["net"], q["net"])
+    if max(a1[0] - a2[2], a2[0] - a1[2], a1[1] - a2[3], a2[1] - a1[3]) > k + 0.01:
+        return False
+    if "via" in p and "via" in q and math.hypot(p["via"][0] - q["via"][0], p["via"][1] - q["via"][1]) < vsep(p["net"], q["net"]):
+        return True
+    if same:
+        return False
+    for u, v in ((p, q), (q, p)):
+        if "via" in u:
+            for A, B, hw, _l in v["segs"]:
+                if psd(u["via"][0], u["via"][1], A, B) - VR - hw < k:
+                    return True
+    for A, B, h1, l1 in p["segs"]:
+        for C, Dd, h2, l2 in q["segs"]:
+            if l1 == l2 and ssd(A, B, C, Dd) - h1 - h2 < k:
+                return True
+    return False
+
+
+_W = {}                                          # what a forked worker reads (set before the pool forks)
+JOBS = max(1, min(os.cpu_count() or 1, int(os.environ.get("HW_SITESOLVE_JOBS", "0") or 0) or (os.cpu_count() or 1)))
+
+
+def _call(i):
+    return _W["fn"](_W["args"][i])
+
+
+def fork_map(fn, args, jobs):
+    """[fn(x) for x in args] over a fork pool (fn may be a closure: the workers inherit it)."""
+    args = list(args)
+    if jobs <= 1 or len(args) <= 1:
+        return [fn(x) for x in args]
+    import multiprocessing as mp
+    _W["fn"], _W["args"] = fn, args
+    try:
+        with mp.get_context("fork").Pool(min(jobs, len(args))) as P:
+            return P.map(_call, range(len(args)), chunksize=1)
+    finally:
+        _W.pop("fn", None)
+        _W.pop("args", None)
+
+
+def rss_mb():
+    """peak resident memory of this process and of its (waited) children, MB"""
+    import resource
+    return (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024,
+            resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
+
+
+def _v_psd(px, py, ax, ay, bx, by):
+    """psd() over arrays, the same arithmetic"""
+    import numpy as np
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    with np.errstate(invalid="ignore", divide="ignore"):
+        t = np.where(L2 == 0, 0.0, np.clip(((px - ax) * dx + (py - ay) * dy) / np.where(L2 == 0, 1.0, L2), 0.0, 1.0))
+    return np.hypot(px - ax - t * dx, py - ay - t * dy)
+
+
+def _v_ssd(ax, ay, bx, by, cx, cy, dx, dy):
+    """ssd() over arrays, the same arithmetic"""
+    import numpy as np
+
+    def cross(ox, oy, px, py, qx, qy):
+        return (px - ox) * (qy - oy) - (py - oy) * (qx - ox)
+    with np.errstate(invalid="ignore"):
+        d1, d2 = cross(cx, cy, dx, dy, ax, ay), cross(cx, cy, dx, dy, bx, by)
+        d3, d4 = cross(ax, ay, bx, by, cx, cy), cross(ax, ay, bx, by, dx, dy)
+        inter = ((d1 > 0) != (d2 > 0)) & ((d3 > 0) != (d4 > 0))
+        m = np.minimum(np.minimum(_v_psd(ax, ay, cx, cy, dx, dy), _v_psd(bx, by, cx, cy, dx, dy)),
+                       np.minimum(_v_psd(cx, cy, ax, ay, bx, by), _v_psd(dx, dy, ax, ay, bx, by)))
+    return np.where(inter, 0.0, m)
+
+
+class Conf:
+    """the pairwise conflict relation of gen's new items, vectorised (numpy) and held for fork workers.
+    conflict(a, J) is the scalar conflict() of gen, term for term: same group (one key, one line) never;
+    two vias of one net on one point never; bounding boxes further apart than k + 0.01 never; vias closer
+    than vsep always; else one net never; else via-to-segment or segment-to-segment (same layer) under k."""
+
+    def __init__(s, items, OKM, VSM, netix, VR, cell=0.5):
+        import numpy as np
+        N = len(items)
+        s.N, s.VR = N, VR
+        S = max([len(it["segs"]) for it in items] + [1])
+        s.VX = np.full(N, np.nan)
+        s.VY = np.full(N, np.nan)
+        s.HV = np.zeros(N, bool)
+        s.NET = np.zeros(N, np.int32)
+        s.GRP = np.zeros(N, np.int64)
+        s.CAND = np.zeros(N, bool)
+        s.AX, s.AY, s.BX, s.BY = (np.full((N, S), np.nan) for _ in range(4))
+        s.H = np.full((N, S), np.nan)
+        s.L = np.full((N, S), -1, np.int32)
+        s.BB = np.zeros((N, 4))
+        lay, grp = {}, {}
+        for i, it in enumerate(items):
+            assert it["id"] == i
+            if "via" in it:
+                s.VX[i], s.VY[i], s.HV[i] = it["via"][0], it["via"][1], True
+            s.NET[i] = netix[it["net"]]
+            g = ("k", it["key"]) if "end" in it else (("l", it["line"]) if "line" in it else ("i", i))
+            s.GRP[i] = grp.setdefault(g, len(grp))
+            s.CAND[i] = "end" in it
+            for j, (A, B, hw, l) in enumerate(it["segs"]):
+                s.AX[i, j], s.AY[i, j], s.BX[i, j], s.BY[i, j], s.H[i, j] = A[0], A[1], B[0], B[1], hw
+                s.L[i, j] = lay.setdefault(l, len(lay))
+            s.BB[i] = it["_bb"]
+        s.OKM, s.VSM = np.asarray(OKM, float), np.asarray(VSM, float)
+        s.KMAX = float(s.OKM.max()) if s.OKM.size else 0.2
+        s.cell = cell
+        cells = collections.defaultdict(list)
+        lo = np.floor(s.BB[:, :2] / cell).astype(int)
+        hi = np.floor(s.BB[:, 2:] / cell).astype(int)
+        for i in range(N):
+            for cx in range(lo[i, 0], hi[i, 0] + 1):
+                for cy in range(lo[i, 1], hi[i, 1] + 1):
+                    cells[(cx, cy)].append(i)
+        s.cells = {k: np.asarray(v, np.int64) for k, v in cells.items()}
+
+    def near(s, a):
+        """every j whose box is within KMAX + 0.01 of a's (a superset of what conflict() reads)"""
+        import numpy as np
+        g = s.KMAX + 0.02
+        b = s.BB[a]
+        c = s.cell
+        got = [s.cells[k] for k in ((cx, cy) for cx in range(int(math.floor((b[0] - g) / c)), int(math.floor((b[2] + g) / c)) + 1)
+                                    for cy in range(int(math.floor((b[1] - g) / c)), int(math.floor((b[3] + g) / c)) + 1))
+               if k in s.cells]
+        return np.unique(np.concatenate(got)) if got else np.zeros(0, np.int64)
+
+    def conflict(s, a, J):
+        """bool array: a conflicts with each of J"""
+        import numpy as np
+        na, ga = s.NET[a], s.GRP[a]
+        nj = s.NET[J]
+        k = s.OKM[na, nj]
+        b, BJ = s.BB[a], s.BB[J]
+        gap = np.maximum(np.maximum(b[0] - BJ[:, 2], BJ[:, 0] - b[2]), np.maximum(b[1] - BJ[:, 3], BJ[:, 1] - b[3]))
+        keep = ~(gap > k + 0.01) & (J != a)
+        same = nj == na
+        keep &= ~(same & (s.GRP[J] == ga))
+        hv = s.HV[a]
+        res = np.zeros(len(J), bool)
+        if hv:
+            bothv = s.HV[J]
+            dvv = np.hypot(s.VX[a] - s.VX[J], s.VY[a] - s.VY[J])
+            keep &= ~(same & bothv & (dvv < 1e-6))
+            res |= bothv & (dvv < s.VSM[na, nj])
+        other = keep & ~same & ~res
+        if other.any():
+            I = J[other]
+            ko = k[other]
+            r2 = np.zeros(len(I), bool)
+            if hv:
+                for j in range(s.AX.shape[1]):
+                    with np.errstate(invalid="ignore"):
+                        r2 |= _v_psd(s.VX[a], s.VY[a], s.AX[I, j], s.AY[I, j], s.BX[I, j], s.BY[I, j]) - s.VR - s.H[I, j] < ko
+            hvI = s.HV[I]
+            for ja in range(s.AX.shape[1]):
+                if s.L[a, ja] < 0:
+                    continue
+                ax, ay, bx, by, ha, la = s.AX[a, ja], s.AY[a, ja], s.BX[a, ja], s.BY[a, ja], s.H[a, ja], s.L[a, ja]
+                with np.errstate(invalid="ignore"):
+                    r2 |= hvI & (_v_psd(s.VX[I], s.VY[I], ax, ay, bx, by) - s.VR - ha < ko)
+                for j in range(s.AX.shape[1]):
+                    lm = s.L[I, j] == la
+                    if not lm.any():
+                        continue
+                    with np.errstate(invalid="ignore"):
+                        r2 |= lm & (_v_ssd(ax, ay, bx, by, s.AX[I, j], s.AY[I, j], s.BX[I, j], s.BY[I, j]) - ha - s.H[I, j] < ko)
+            res[other] = r2
+        return res & keep
+
+
+def _nbrs(a, fwd):
+    C = _W["conf"]
+    J = C.near(a)
+    if fwd:
+        J = J[J > a]
+    return J[C.conflict(a, J)]
+
+
+def _dom_chunk(rng):
+    """dominated cands in ids [lo, hi): b is dropped when a same-key a within the window has every conflict of
+    b's or fewer (N(a) <= N(b)), every lane b shuts or fewer, every need b has or fewer, no longer a link and no
+    45 where b has none, and (GND on) needs no stitch where b needs one -- ties broken by the lower id."""
+    import numpy as np
+    lo, hi = rng
+    C, info, W, R2 = _W["conf"], _W["info"], _W["win"], _W["domr"] ** 2
+    span = range(max(0, lo - W), min(C.N, hi + W))
+    NB = {i: _nbrs(i, False) for i in span if C.CAND[i]}
+
+    def ge(p, q):                                   # p at least as good as q
+        ip, iq = info[p], info[q]
+        if ip[0] > iq[0] + 1e-12 or ip[1] > iq[1] or not ip[2] <= iq[2] or not ip[3] <= iq[3]:
+            return False
+        if ip[4] is not None and (iq[4] is None or not ip[4] >= iq[4]):    # GND: p's stitches cover q's
+            return False
+        Np, Nq = NB[p], NB[q]
+        if len(Np) > len(Nq):
+            return False
+        if len(Np) == 0:
+            return True
+        pos = np.searchsorted(Nq, Np)
+        return bool(np.all(pos < len(Nq)) and np.all(Nq[np.minimum(pos, len(Nq) - 1)] == Np))
+    out = []
+    for b in range(lo, hi):
+        if b not in NB:
+            continue
+        for a in range(max(0, b - W), min(C.N, b + W + 1)):
+            if a == b or a not in NB or C.GRP[a] != C.GRP[b]:
+                continue
+            if (C.VX[a] - C.VX[b]) ** 2 + (C.VY[a] - C.VY[b]) ** 2 > R2:
+                continue
+            if ge(a, b) and (a < b or not ge(b, a)):
+                out.append(b)
+                break
+    return out
+
+
+def _run_chunk(rng):
+    """forward conflicts of ids [lo, hi) as runs [a, l, r]: every live j in l..r of one group conflicts with a,
+    and every id in l..r not in conflict with a is a dropped (dead) item -- so x_a + sum x[l..r] <= 1 is the
+    pairs' own constraint (the group's items exclude each other already)."""
+    import numpy as np
+    lo, hi = rng
+    C, alive, acum = _W["conf"], _W["alive"], _W["acum"]
+    runs, npairs = [], 0
+    for a in range(lo, hi):
+        if not alive[a]:
+            continue
+        nb = _nbrs(a, True)
+        nb = nb[alive[nb]]
+        if not len(nb):
+            continue
+        npairs += len(nb)
+        brk = np.ones(len(nb), bool)
+        brk[1:] = (C.GRP[nb[1:]] != C.GRP[nb[:-1]]) | (acum[nb[1:]] - acum[nb[:-1] + 1] > 0)
+        st = np.flatnonzero(brk)
+        en = np.append(st[1:] - 1, len(nb) - 1)
+        runs.append(np.stack([np.full(len(st), a), nb[st], nb[en]], 1))
+    return (np.concatenate(runs).astype(np.int32) if runs else np.zeros((0, 3), np.int32)), npairs
+
+
 # ---------------------------------------------------------------------------------------- gen
 def gen(a):
     import pcbnew
@@ -221,18 +527,23 @@ def gen(a):
         if k not in S.get("lines", {}):
             die(f"--line {k}: not in the spec's lines")
     gate_o = opt(a, "--gate")
+    WHY = [tuple(float(v) for v in w.split(",")) for w in (opt(a, "--why") or "").split(";") if w and "," in w]  # X,Y;..: what kills a site
+    WHYK = set((opt(a, "--whykey") or "").split(";")) - {""}    # KEY;KEY or all: which fixed nets kill that key's sites, counted
     if gate_o and gate_o not in GATES:
         die(f"--gate takes {', '.join(GATES)}")
 
     RB = RT.RBoard(bdir)
     b, M = RB.b, pcbnew.ToMM
-    NETS = list(S["nets"])
+    NETS = list(S["nets"])                       # KEYS: one end-set each; its "net" names the board net (default: the key)
+
+    def RN(k):
+        return leaf((S["nets"][k] or {}).get("net", k))
     FULL = {}
     for n in b.GetNetsByName().keys():
         FULL.setdefault(leaf(str(n)), str(n))
-    for n in NETS:
-        if n not in FULL:
-            die(f"net {n} is not on the board")
+    for k in NETS:
+        if RN(k) not in FULL:
+            die(f"net {RN(k)} ({k}) is not on the board")
     LINK = S.get("link", {})
     LL = LINK.get("layer", "F.Cu")
     AX = LINK.get("axis", "y")
@@ -243,6 +554,7 @@ def gen(a):
     REG = S["region"]
     BOX = S.get("box") or [REG[0] - 3, REG[1] - 3, REG[2] + 3, REG[3] + 3]
     MARG = float(S.get("margin", 0.0))
+    PGAP = S.get("pad_gap")                      # a via's copper to every pad, its own net's included (guide #48 (2))
     FLAT = S.get("clearance")
     MINCLR = RB.clearance or 0.0
     H2H = RB.hole_to_hole or 0.0
@@ -273,9 +585,9 @@ def gen(a):
             v = None
         return float(v) if v is not None else dflt
 
-    VIA = S.get("via") or [cls_num(NETS[0], "via_diameter", 0.4), cls_num(NETS[0], "via_drill", 0.2)]
+    VIA = S.get("via") or [cls_num(RN(NETS[0]), "via_diameter", 0.4), cls_num(RN(NETS[0]), "via_drill", 0.2)]
     VR, VD = VIA[0] / 2, VIA[1]
-    LW = float(LINK.get("width") or cls_num(NETS[0], "track_width", 0.1))
+    LW = float(LINK.get("width") or cls_num(RN(NETS[0]), "track_width", 0.1))
 
     def vsep(n, m):
         return max(2 * VR + clr(n, m), VD + H2H)
@@ -285,13 +597,55 @@ def gen(a):
 
     # ------------------------------------------------------------ fixed copper
     FX = Idx()
+    OPTS = S.get("options") or {}                # named booleans the solve may turn on, each at its cost
+    OPTOF = {}                                   # id(fixed item) -> ("rm", (names..)) | ("add", name)
+    OPTIT = collections.defaultdict(list)        # option -> its added items
+    OPTRM = collections.Counter()
 
-    def addseg(n, l, P, Q, hw):
+    def sel_match(sl, kind, n, l, pts, ref=None):
+        if "net" in sl and not re.fullmatch(sl["net"], n):
+            return False
+        if "kind" in sl and sl["kind"] != kind:
+            return False
+        if "layer" in sl and l is not None and sl["layer"] != l:
+            return False
+        if "ref" in sl and sl["ref"] != ref:
+            return False
+        if "at" in sl and not any(math.hypot(p[0] - sl["at"][0], p[1] - sl["at"][1]) < 0.005 for p in pts):
+            return False
+        if "outside" in sl:                      # not an item wholly inside this box
+            bx = sl["outside"]
+            if all(bx[0] <= p[0] <= bx[2] and bx[1] <= p[1] <= bx[3] for p in pts):
+                return False
+        if "box" in sl:
+            bx = sl["box"]
+            ins = [bx[0] <= p[0] <= bx[2] and bx[1] <= p[1] <= bx[3] for p in pts]
+            if not (all(ins) if sl.get("all") else any(ins)):
+                return False
+        return True
+
+    def tag(it, kind, pts, ref=None):
+        """mark a fixed item removable by every option whose selector matches it"""
+        if not OPTS:
+            return it
+        nm = tuple(k for k, o in OPTS.items() for sl in o.get("remove", [])
+                   if sel_match(sl, kind, it[1], it[2], pts, ref))
+        if nm:
+            OPTOF[id(it)] = ("rm", tuple(sorted(set(nm))))
+            for k in set(nm):
+                OPTRM[k] += 1
+        return it
+
+    def addseg(n, l, P, Q, hw, kind=None, ref=None):
+        it = ("s", n, l, tuple(P), tuple(Q), hw)
         FX.add((min(P[0], Q[0]) - hw, min(P[1], Q[1]) - hw, max(P[0], Q[0]) + hw, max(P[1], Q[1]) + hw),
-               ("s", n, l, tuple(P), tuple(Q), hw))
+               tag(it, kind, [P, Q], ref) if kind else it)
+        return it
 
-    def addcirc(n, l, x, y, r, drill):
-        FX.add((x - r, y - r, x + r, y + r), ("c", n, l, x, y, r, drill))
+    def addcirc(n, l, x, y, r, drill, kind=None, ref=None):
+        it = ("c", n, l, x, y, r, drill)
+        FX.add((x - r, y - r, x + r, y + r), tag(it, kind, [(x, y)], ref) if kind else it)
+        return it
 
     gnd_net = (S.get("gnd") or {}).get("net", "GND")
     gnd_vias, dropped = [], []
@@ -300,7 +654,7 @@ def gen(a):
         if t.GetClass() == "PCB_VIA":
             x, y = M(t.GetPosition().x), M(t.GetPosition().y)
             if inbox(x, y):
-                addcirc(n, None, x, y, M(t.GetWidth(pcbnew.F_Cu)) / 2, M(t.GetDrillValue()))
+                addcirc(n, None, x, y, M(t.GetWidth(pcbnew.F_Cu)) / 2, M(t.GetDrillValue()), "via")
                 if n == gnd_net:
                     gnd_vias.append((x, y))
             continue
@@ -322,7 +676,7 @@ def gen(a):
             dropped.append(dict(drop=hit, net=n, layer=l, a=[round(v, 4) for v in P], b=[round(v, 4) for v in Q]))
             continue
         for p, q in zip(pts, pts[1:]):
-            addseg(n, l, p, q, M(t.GetWidth()) / 2)
+            addseg(n, l, p, q, M(t.GetWidth()) / 2, "track")
     for k in drops:
         got = [d for d in dropped if d["drop"] == k]
         say(f"--drop {k}: {len(got)} track(s) out: " + "; ".join(f"{d['layer']} {d['a']}-{d['b']}" for d in got))
@@ -341,12 +695,35 @@ def gen(a):
             for lid in p.GetLayerSet().CuStack():
                 l = b.GetLayerName(lid)
                 if p.GetShape() == pcbnew.PAD_SHAPE_CIRCLE:
-                    addcirc(n, l, x, y, (r[2] - r[0]) / 2, 0.0)
+                    addcirc(n, l, x, y, (r[2] - r[0]) / 2, 0.0, "pad", f.GetReference())
                 else:
-                    FX.add(tuple(r), ("r", n, l, r))
+                    it = ("r", n, l, r)
+                    FX.add(tuple(r), tag(it, "pad", [(x, y)], f.GetReference()))
     for t in S.get("tracks", []):
         for P, Q in zip(t["pts"], t["pts"][1:]):
             addseg(leaf(t["net"]), t["layer"], tuple(P), tuple(Q), t.get("width", LW) / 2)
+    for k, o in OPTS.items():                    # an option's own copper: there only when it is on
+        for A in o.get("add", []):
+            n = leaf(A["net"])
+            if A["kind"] == "pad":
+                for l in A["layers"]:
+                    it = ("r", n, l, list(A["rect"]))
+                    FX.add(tuple(A["rect"]), it)
+                    OPTOF[id(it)] = ("add", k)
+                    OPTIT[k].append(it)
+            elif A["kind"] == "seg":
+                it = addseg(n, A["layer"], tuple(A["a"]), tuple(A["b"]), A.get("width", LW) / 2)
+                OPTOF[id(it)] = ("add", k)
+                OPTIT[k].append(it)
+            elif A["kind"] == "via":
+                it = addcirc(n, None, A["at"][0], A["at"][1], A.get("d", 2 * VR) / 2, A.get("drill", VD))
+                OPTOF[id(it)] = ("add", k)
+                OPTIT[k].append(it)
+            else:
+                die(f"option {k}: add kind {A['kind']!r} (pad, seg or via)")
+    for k, o in OPTS.items():
+        if o.get("remove") and not OPTRM[k]:
+            say(f"option {k}: its selectors match no fixed item")
     POLYS, NECK = [], {}
     for d in b.GetDrawings():
         if d.GetClass() != "PCB_SHAPE" or d.GetNetCode() <= 0 or not d.IsOnCopperLayer() \
@@ -394,31 +771,65 @@ def gen(a):
         if k not in NECK:
             die(f"--pull {k}: no polygon of {S['pulls'][k]['net']} on {S['pulls'][k]['layer']} has a vertex in verts")
 
-    def via_ok(net, x, y):
-        """(least margin over the required gap to fixed copper, ok-by-via-spacing)."""
+    def needs_of(it, nd):
+        """an option item that fails: what the site needs of the options instead (nd: a set, or None = hard)"""
+        o = OPTOF.get(id(it))
+        if o is None or nd is None:
+            return False
+        nd.add(("on", o[1]) if o[0] == "rm" else ("off", o[1]))
+        return True
+
+    def via_ok(net, x, y, nd=None):
+        """(least margin over the required gap to fixed copper, ok-by-via-spacing). nd: a set that collects the
+        options a site needs (an option's item that fails is a need, not a failure)."""
         g, vok = 9.0, True
         for it in FX.q((x - 1.0, y - 1.0, x + 1.0, y + 1.0)):
             if it[1] == net:
+                if PGAP is not None and (it[0] == "r" or (it[0] == "c" and not it[6])):
+                    d = rect_pt(it[3], x, y) if it[0] == "r" else math.hypot(it[3] - x, it[4] - y) - it[5]
+                    if d - VR - float(PGAP) < 0 and needs_of(it, nd):
+                        continue
+                    g = min(g, d - VR - float(PGAP))
                 continue
             k = OK(net, it[1])
+            bad = False
             if it[0] == "c":
                 d = math.hypot(it[3] - x, it[4] - y) - it[5]
                 if it[6] and d + it[5] < it[6] / 2 + VD / 2 + H2H:
-                    vok = False
+                    bad = True
             elif it[0] == "s":
                 d = psd(x, y, it[3], it[4]) - it[5]
             else:
                 d = rect_pt(it[3], x, y)
-            g = min(g, d - VR - k)
             if d < VD / 2 + HCLR:               # the drill to other copper (Board Setup's hole clearance)
-                vok = False
+                bad = True
+            if (bad or d - VR - k < 0) and needs_of(it, nd):
+                continue
+            g = min(g, d - VR - k)
+            vok = vok and not bad
         for n, l, pts in POLYS:
             if n != net and in_poly(x, y, pts):
                 g = -1.0
         return g, vok
 
-    def link_ok(net, pts, hw, layer, extra=0.0):
-        """least margin over the required gap of a polyline on a layer (extra: added to every gap)."""
+    def via_why(net, x, y):
+        """every fixed item near a site with its margin over the required gap (for --why)."""
+        out = []
+        for it in FX.q((x - 1.0, y - 1.0, x + 1.0, y + 1.0)):
+            if it[0] == "c":
+                d = math.hypot(it[3] - x, it[4] - y) - it[5]
+            elif it[0] == "s":
+                d = psd(x, y, it[3], it[4]) - it[5]
+            else:
+                d = rect_pt(it[3], x, y)
+            req = (float(PGAP) if PGAP is not None else 0.0) if it[1] == net else OK(net, it[1])
+            if it[1] == net and (PGAP is None or not (it[0] == "r" or (it[0] == "c" and not it[6]))):
+                continue
+            out.append((round(d - VR - req, 4), it[:3]))
+        return out
+
+    def link_ok(net, pts, hw, layer, extra=0.0, nd=None):
+        """least margin over the required gap of a polyline on a layer (extra: added to every gap; nd: as via_ok)."""
         g = 9.0
         for n, l, pp in POLYS:
             if n != net and l == layer and any(in_poly(*q, pp) for q in pts):
@@ -431,12 +842,21 @@ def gen(a):
                 k = OK(net, it[1]) - extra
                 if it[0] == "c":
                     if it[2] is None or it[2] == layer:
-                        g = min(g, psd(it[3], it[4], A, B) - it[5] - hw - k)
+                        e = psd(it[3], it[4], A, B) - it[5] - hw - k
+                    else:
+                        continue
                 elif it[0] == "s":
                     if it[2] == layer:
-                        g = min(g, ssd(A, B, it[3], it[4]) - it[5] - hw - k)
+                        e = ssd(A, B, it[3], it[4]) - it[5] - hw - k
+                    else:
+                        continue
                 elif it[2] == layer:
-                    g = min(g, rect_seg(it[3], A, B) - hw - k)
+                    e = rect_seg(it[3], A, B) - hw - k
+                else:
+                    continue
+                if e < 0 and needs_of(it, nd):
+                    continue
+                g = min(g, e)
             if g < 0:
                 return g
         return g
@@ -451,7 +871,7 @@ def gen(a):
             e["gate"] = gate_o
         R = EL.judge_entry(RB, e)
         LANE_LAYER = R.get("layer") or LL
-        excl = set(NETS) | set(XL.get("exclude_nets", []))
+        excl = {RN(k) for k in NETS} | set(XL.get("exclude_nets", []))
         xr, yr = XL.get("x") or [-1e9, 1e9], XL.get("y") or [-1e9, 1e9]
         sides = XL.get("side")
         sides = [sides] if isinstance(sides, str) else sides
@@ -495,21 +915,24 @@ def gen(a):
     # ------------------------------------------------------------ ends
     ENDS = {}
     SCLR = S.get("stub_clearance")
-    for n in NETS:
-        d = S["nets"][n] or {}
+    for key in NETS:
+        n = RN(key)
+        d = S["nets"][key] or {}
         org = None
         if d.get("pad"):
             if d["pad"] not in pads:
-                die(f"{n}: pad {d['pad']} is not on the board")
+                die(f"{key}: pad {d['pad']} is not on the board")
             org = pads[d["pad"]][:2]
             if pads[d["pad"]][2] != n:
                 die(f"{n}: pad {d['pad']} is on net {pads[d['pad']][2]}")
         es = d.get("ends") or [{"pts": [[0, 0]], "rel": True}]
-        ENDS[n] = []
+        ENDS[key] = []
         for E in es:
             if E.get("rel") and org is None:
                 die(f"{n}: a relative end needs \"pad\"")
+            sh = E.get("shift") or [0.0, 0.0]          # an end that moves with an option (a part shifted)
             P = [((org[0] + p[0], org[1] + p[1]) if E.get("rel") else (p[0], p[1])) for p in E["pts"]]
+            P = [(x + sh[0], y + sh[1]) for x, y in P]
             P = [(round(x, 4), round(y, 4)) for x, y in P]
             hw, lay = E.get("width", LW) / 2, E.get("layer", LL)
             segs = [(p, q, hw, lay) for p, q in zip(P, P[1:])]
@@ -519,12 +942,19 @@ def gen(a):
                 if SCLR is not None and FLAT is None:
                     extra = max(0.0, max(MINCLR, cls_clr(n)) - float(SCLR))
                 ok = link_ok(n, P, hw, lay, extra) >= 0
-            ENDS[n].append(dict(x=P[-1][0], y=P[-1][1], pts=[list(p) for p in P], segs=segs, ok=ok,
-                                blocks=blocks(n, None, segs)))
-        say(f"{n}: ends " + ", ".join(f"({E['x']}, {E['y']}){'' if E['ok'] else ' FAILS'}"
-                                      f"{' blocks ' + str(len(E['blocks'])) if E['blocks'] else ''}" for E in ENDS[n]))
+            lk = {**LINK, **(d.get("link") or {}), **(E.get("link") or {})}   # per key, per end: the link's own terms
+            for k in (E.get("opt_on") or []) + (E.get("opt_off") or []):
+                if k not in OPTS:
+                    die(f"{key}: end option {k!r} is not in the spec's options")
+            eneeds = {("on", (k,)) for k in E.get("opt_on") or []} | {("off", k) for k in E.get("opt_off") or []}
+            ENDS[key].append(dict(x=P[-1][0], y=P[-1][1], pts=[list(p) for p in P], segs=segs, ok=ok, needs=eneeds,
+                                  blocks=blocks(n, None, segs), ll=lk.get("layer", LL), ax=lk.get("axis", AX),
+                                  style=lk.get("style", STYLE), dxw=float(lk.get("max_lateral", DXW)),
+                                  maxlen=lk.get("max_len", MAXLEN), reg=E.get("region") or d.get("region") or REG))
+        say(f"{key}: ends " + ", ".join(f"({E['x']}, {E['y']}){'' if E['ok'] else ' FAILS'}"
+                                        f"{' blocks ' + str(len(E['blocks'])) if E['blocks'] else ''}" for E in ENDS[key]))
 
-    def shapes(ex, ey, x, y):
+    def shapes(ex, ey, x, y, AX=AX, STYLE=STYLE, DXW=DXW):
         u, v, ue, ve = (x, y, ex, ey) if AX == "y" else (y, x, ey, ex)       # v runs along the axis
         du, dv = abs(u - ue), abs(v - ve)
         sv = 1 if v > ve else -1
@@ -546,47 +976,85 @@ def gen(a):
         k0, k1 = math.ceil((lo - o) / g - 1e-9), math.floor((hi - o) / g + 1e-9)
         return [round(o + g * k, 4) for k in range(k0, k1 + 1)]
 
-    cands = []
-    for n in NETS:
-        nc = 0
-        for ei, E in enumerate(ENDS[n]):
+    def needs_json(nd):
+        return sorted([k, list(v) if k == "on" else v] for k, v in nd)
+
+    def list_key(key):
+        """every candidate site of one key (no ids): run in a fork worker, one key a task."""
+        out, msgs = [], []
+        n = RN(key)
+        for ei, E in enumerate(ENDS[key]):
             if not E["ok"]:
                 continue
             ex, ey = E["x"], E["y"]
-            lat = DXW if STYLE == "straight45" else 0.0
-            if AX == "y":
+            AXe, STe, DXe, MLe, LLe, REG = E["ax"], E["style"], E["dxw"], E["maxlen"], E["ll"], E["reg"]
+            lat = DXe if STe == "straight45" else 0.0
+            if AXe == "y":
                 xs = span(max(REG[0], ex - lat), min(REG[2], ex + lat), ex, GRID)
                 ys = span(REG[1], REG[3], ey, GRID)
             else:
                 xs = span(REG[0], REG[2], ex, GRID)
                 ys = span(max(REG[1], ey - lat), min(REG[3], ey + lat), ey, GRID)
-            best = {}
+            best, kill = {}, collections.Counter()
             for x in xs:
                 for y in ys:
-                    shp = shapes(ex, ey, x, y)
+                    shp = shapes(ex, ey, x, y, AXe, STe, DXe)
                     if not shp:
                         continue
-                    g, vok = via_ok(n, x, y)
+                    nd = set(E["needs"])
+                    g, vok = via_ok(n, x, y, nd if OPTS else None)
+                    why = any(abs(x - wx) < 1e-6 and abs(y - wy) < 1e-6 for wx, wy in WHY)
+                    if why:
+                        msgs.append(f"WHY {key} ({x}, {y}): via margin {g:.4f}, drill/hole ok {vok}; nearest: " + "; ".join(
+                            f"{it[0]} {it[1]} {it[2]} gap-req {gap:.4f}" for gap, it in sorted(via_why(n, x, y))[:4]))
+                    if (g < 0 or not vok) and (key in WHYK or "all" in WHYK) and (
+                            MLe is None or abs(x - ex) + abs(y - ey) <= MLe + 1e-9):
+                        ks = {f"{it[1]}/{it[2] or 'via'}" for gap, it in via_why(n, x, y) if gap < 0}
+                        if len({k.split("/")[0] for k in ks}) == 1:      # one net alone kills this site
+                            kill.update(ks)
                     if g < 0 or not vok:
                         continue
                     for pts in shp:
                         Ln = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(pts, pts[1:]))
-                        if MAXLEN is not None and Ln > MAXLEN + 1e-9:
+                        if MLe is not None and Ln > MLe + 1e-9:
                             continue
-                        if (x, y) in best and best[(x, y)][0] <= Ln:
+                        nl = set(nd)
+                        if (x, y) in best and best[(x, y)][0] <= Ln and len(best[(x, y)][2]) <= len(nl):
                             continue
-                        if link_ok(n, pts, LW / 2, LL) < 0:
+                        if link_ok(n, pts, LW / 2, LLe, 0.0, nl if OPTS else None) < 0:
+                            if key in WHYK or "all" in WHYK:
+                                kill["(link)"] += 1
+                            if why:
+                                msgs.append(f"WHY {key} ({x}, {y}): link {pts} on {LLe} margin {link_ok(n, pts, LW / 2, LLe):.4f}")
                             continue
-                        best[(x, y)] = (Ln, pts)
-            for (x, y), (Ln, pts) in best.items():
-                lsegs = [(p, q, LW / 2, LL) for p, q in zip(pts, pts[1:])]
+                        if (x, y) in best and (len(best[(x, y)][2]), best[(x, y)][0]) <= (len(nl), Ln):
+                            continue
+                        best[(x, y)] = (Ln, pts, nl)
+            if kill:
+                msgs.append(f"WHYKEY {key} end {ei}: {len(best)} sites; sites one net alone kills (within max_len): "
+                    + ", ".join(f"{k} x{v}" for k, v in kill.most_common(8)))
+            for (x, y), (Ln, pts, nl) in best.items():
+                lsegs = [(p, q, LW / 2, LLe) for p, q in zip(pts, pts[1:])]
+                s45 = any(abs(q[0] - p[0]) > 1e-9 and abs(q[1] - p[1]) > 1e-9 for p, q in zip(pts, pts[1:]))
                 bl = sorted(set(E["blocks"]) | set(blocks(n, (x, y), lsegs)))
                 ng = min([math.hypot(gx - x, gy - y) for gx, gy in gnd_vias] or [9e9])
-                cands.append(dict(id=len(cands), net=n, end=ei, ex=ex, via=[x, y], link=[list(p) for p in pts],
+                out.append(dict(net=n, key=key, end=ei, ex=ex, via=[x, y], link=[list(p) for p in pts],
+                                  s45=s45, layer=LLe,
                                   len=round(Ln, 4), segs=[[list(p), list(q), hw, l] for p, q, hw, l in E["segs"] + lsegs],
-                                  blocks=[[bb, list(k)] for bb, k in bl], gnd=round(ng, 4)))
-                nc += 1
-        say(f"{n}: {nc} candidate sites ({sum(1 for c in cands if c['net'] == n and not c['blocks'])} shut no lane)"
+                                  blocks=[[bb, list(k)] for bb, k in bl], gnd=round(ng, 4),
+                                  **({"needs": needs_json(nl)} if nl else {})))
+        return out, msgs
+
+    for nn_ in set(FULL) | {gnd_net} | {it[1] for c_ in FX.c.values() for it in c_}:
+        cls_clr(nn_)                             # every class lookup made here, before the workers fork
+    cands = []
+    for key, (got, msgs) in zip(NETS, fork_map(list_key, NETS, JOBS)):
+        for m_ in msgs:
+            say(m_)
+        for c_ in got:
+            c_["id"] = len(cands)
+            cands.append(dict(id=c_.pop("id"), **c_))
+        say(f"{key}: {len(got)} candidate sites ({sum(1 for c in got if not c['blocks'])} shut no lane)"
             f"  t={time.time() - T0:.0f}s")
 
     # ------------------------------------------------------------ GND stitches
@@ -645,77 +1113,275 @@ def gen(a):
         if not got:
             die(f"--line {k}: no legal position for {Ld['net']} on {Ld['layer']} in {Ld['at']}", 3)
 
-    # ------------------------------------------------------------ pairwise conflicts
+    # ------------------------------------------------------------ the options: what each needs, kills or shuts
+    def item_gap(it, jt):
+        """copper-to-copper distance of two fixed items, None when they share no layer"""
+        if it[0] != "c" and jt[0] == "c":
+            it, jt = jt, it
+        li, lj = it[2], jt[2]
+        if li is not None and lj is not None and li != lj:
+            return None
+        if it[0] == "c":
+            if jt[0] == "c":
+                return math.hypot(it[3] - jt[3], it[4] - jt[4]) - it[5] - jt[5]
+            if jt[0] == "s":
+                return psd(it[3], it[4], jt[3], jt[4]) - it[5] - jt[5]
+            return rect_pt(jt[3], it[3], it[4]) - it[5]
+        if it[0] == "s" and jt[0] == "s":
+            return ssd(it[3], it[4], jt[3], jt[4]) - it[5] - jt[5]
+        if it[0] == "r" and jt[0] == "r":
+            a, b2 = it[3], jt[3]
+            return math.hypot(max(0.0, a[0] - b2[2], b2[0] - a[2]), max(0.0, a[1] - b2[3], b2[1] - a[3]))
+        sg, rc = (it, jt) if it[0] == "s" else (jt, it)
+        return rect_seg(rc[3], sg[3], sg[4]) - sg[5]
+
+    def item_bb(it):
+        if it[0] == "c":
+            return (it[3] - it[5], it[4] - it[5], it[3] + it[5], it[4] + it[5])
+        if it[0] == "s":
+            return (min(it[3][0], it[4][0]) - it[5], min(it[3][1], it[4][1]) - it[5],
+                    max(it[3][0], it[4][0]) + it[5], max(it[3][1], it[4][1]) + it[5])
+        return tuple(it[3])
+    ONEG = {k: o.get("group") for k, o in OPTS.items()}
+    optout = {}
+    for k, o in OPTS.items():
+        nd, dead, excl, bl = set(), [], set(), set()
+        for it in OPTIT[k]:
+            bb = item_bb(it)
+            for jt in FX.q((bb[0] - 0.8, bb[1] - 0.8, bb[2] + 0.8, bb[3] + 0.8)):
+                if jt is it or jt[1] == it[1]:
+                    continue
+                oj = OPTOF.get(id(jt))
+                if oj and oj[0] == "add" and oj[1] == k:
+                    continue
+                e = item_gap(it, jt)
+                if e is None or e - OK(it[1], jt[1]) >= 0:
+                    continue
+                if oj is None:
+                    dead.append(f"{it[1]} {it[0]} on {it[2] or 'all'} vs {jt[1]} {jt[0]} on {jt[2] or 'all'} "
+                                f"gap {e - OK(it[1], jt[1]):.3f}")
+                elif oj[0] == "rm":
+                    if k not in oj[1]:
+                        nd.add(("on", oj[1]))
+                elif ONEG.get(k) is None or ONEG.get(oj[1]) != ONEG.get(k):
+                    excl.add(oj[1])
+            if it[0] == "c":
+                bl |= set(blocks(it[1], (it[3], it[4]), []))
+            elif it[0] == "s":
+                bl |= set(blocks(it[1], None, [(it[3], it[4], it[5], it[2])]))
+        for kk in o.get("drop", []):
+            if kk not in NETS:
+                die(f"option {k}: drop {kk!r} is not a key")
+        optout[k] = dict(cost=float(o.get("cost", 0.0)), group=o.get("group"), removes=OPTRM[k], adds=len(OPTIT[k]),
+                         drop=list(o.get("drop", [])), needs=needs_json(nd), excl=sorted(excl), dead=dead[:5],
+                         blocks=[[b_, list(kk)] for b_, kk in sorted(bl)])
+    if OPTS:
+        say(f"{len(OPTS)} options: {sum(1 for v in optout.values() if v['dead'])} dead (their copper hits fixed copper), "
+            f"{sum(1 for v in optout.values() if v['needs'])} need another, "
+            f"{sum(1 for v in optout.values() if v['excl'])} exclude another")
+
+    # ------------------------------------------------------------ pairwise conflicts: the `conf` step (numpy, .venv)
     items = cands + stitches + lopts
-    OKMAX = max([OK(p, q) for p in NETS + [gnd_net] for q in NETS + [gnd_net]] or [0.2])
-    D = 2 * VR + OKMAX + 0.01
-
-    def bbox_of(it):
-        pts = [tuple(it["via"])] if "via" in it else []
-        for s in it["segs"]:
-            pts += [tuple(s[0]), tuple(s[1])]
-        return (min(p[0] for p in pts) - VR, min(p[1] for p in pts) - VR,
-                max(p[0] for p in pts) + VR, max(p[1] for p in pts) + VR)
-
-    PI = Idx()
-    for it in items:
-        it["_bb"] = bbox_of(it)
-        PI.add(it["_bb"], it)
-
-    def conflict(p, q):
-        same = p["net"] == q["net"]
-        if same and (("line" in p and "line" in q) or ("end" in p and "end" in q)):
-            return False                       # one of them at most, by the model
-        a1, a2 = p["_bb"], q["_bb"]
-        k = OK(p["net"], q["net"])
-        if max(a1[0] - a2[2], a2[0] - a1[2], a1[1] - a2[3], a2[1] - a1[3]) > k + 0.01:
-            return False
-        if "via" in p and "via" in q and math.hypot(p["via"][0] - q["via"][0], p["via"][1] - q["via"][1]) < vsep(p["net"], q["net"]):
-            return True
-        if same:
-            return False
-        for u, v in ((p, q), (q, p)):
-            if "via" in u:
-                for A, B, hw, _l in v["segs"]:
-                    if psd(u["via"][0], u["via"][1], A, B) - VR - hw < k:
-                        return True
-        for A, B, h1, l1 in p["segs"]:
-            for C, Dd, h2, l2 in q["segs"]:
-                if l1 == l2 and ssd(A, B, C, Dd) - h1 - h2 < k:
-                    return True
-        return False
-
-    conf = []
-    for it in items:
-        bb = it["_bb"]
-        for jt in PI.q((bb[0] - D, bb[1] - D, bb[2] + D, bb[3] + D)):
-            if jt["id"] > it["id"] and conflict(it, jt):
-                conf.append([it["id"], jt["id"]])
-    for it in items:
-        it.pop("_bb", None)
-    say(f"{len(conf)} conflicting pairs among {len(items)} items  t={time.time() - T0:.0f}s")
+    NETL = sorted({it["net"] for it in items} | {gnd_net})
+    pairing = dict(nets=NETL, ok=[[OK(p, q) for q in NETL] for p in NETL], vsep=[[vsep(p, q) for q in NETL] for p in NETL],
+                   vr=VR, dom_window=int(S.get("dom_window", 120)), dom_reach=float(S.get("dom_reach", 0.11)))
     pcb = Path(RB.pcb)
     out = dict(tool="sitesolve", args=a, spec=str(spec_p), board=str(bdir),
                board_sha1=hashlib.sha1(pcb.read_bytes()).hexdigest()[:12],
                rules=dict(clearance=FLAT if FLAT is not None else "classes", margin=MARG, via=VIA, link_width=LW,
                           min_clearance=MINCLR, hole_to_hole=H2H, hole_clearance=HCLR),
-               nets=NETS, ends={n: [dict(x=E["x"], y=E["y"], pts=E["pts"], ok=E["ok"], blocks=[[bb, list(k)] for bb, k in E["blocks"]])
+               nets=NETS, keys={k: RN(k) for k in NETS}, pad_gap=PGAP, ends={n: [dict(x=E["x"], y=E["y"], pts=E["pts"], ok=E["ok"], blocks=[[bb, list(k)] for bb, k in E["blocks"]])
                                     for E in ENDS[n]] for n in NETS},
                gate=R["gate"] if R else None, balls=balls, preblocked=[[bb, list(k)] for bb, k in pre],
                gnd_net=gnd_net if G else None, gnd_vias=gnd_vias, gr=GR, neck=NECK, dropped=dropped,
-               cands=cands, stitches=stitches, lines=lopts, conflicts=conf)
+               cands=cands, stitches=stitches, lines=lopts, conflicts=[], pairing=pairing,
+               options=optout, option_groups=S.get("option_groups") or {})
+    say(f"{len(items)} items listed; peak memory {rss_mb()[0]} MB (gen), {rss_mb()[1]} MB (a listing worker)  "
+        f"t={time.time() - T0:.0f}s")
     dump_json(out, out_p)
+    ca = [x_ for x_ in ("--nodom", "--pairs") if x_ in a] + (["--refcheck", opt(a, "--refcheck")] if opt(a, "--refcheck") else [])
+    r = subprocess.run([str(VPY), __file__, "conf", str(out_p)] + ca)
+    if r.returncode:
+        die(f"the conflict step failed (exit {r.returncode})", r.returncode)
     say(f"-> {out_p}  t={time.time() - T0:.0f}s")
 
 
+def conf(a):
+    """the conflict step of gen, in the .venv (numpy): runs, dominance, written into the candidates file."""
+    import base64
+    import numpy as np
+    pos = [x_ for i, x_ in enumerate(a) if not x_.startswith("--") and (i == 0 or a[i - 1] != "--refcheck")]
+    if len(pos) != 1:
+        die("conf CANDS.json[.gz] [--nodom] [--pairs] [--refcheck N|all]")
+    T0 = time.time()
+    out_p = pos[0]
+    D = load_json(out_p)
+    PR = D["pairing"]
+    cands, stitches, lopts = D["cands"], D["stitches"], D["lines"]
+    items = cands + stitches + lopts
+    VR = PR["vr"]
+    NETL = PR["nets"]
+    netix = {n: i for i, n in enumerate(NETL)}
+    for it in items:
+        it["_bb"] = item_bb(it, VR)
+    CF = Conf(items, PR["ok"], PR["vsep"], netix, VR)
+    _W["conf"] = CF
+    NOD = "--nodom" in a
+    covs = collections.defaultdict(set)
+    for t_ in stitches:
+        for cid in t_["cov"]:
+            covs[cid].add(t_["id"])
+    G, GR = D.get("gnd_net"), D.get("gr")
+    info = {}
+    for c in cands:
+        info[c["id"]] = (c["len"], int(bool(c.get("s45"))), frozenset((bb, tuple(k)) for bb, k in c["blocks"]),
+                         frozenset((k, tuple(v) if isinstance(v, list) else v) for k, v in c.get("needs", [])),
+                         None if (not G or GR is None or c["gnd"] <= GR) else frozenset(covs[c["id"]]))
+    _W["info"], _W["win"], _W["domr"] = info, PR["dom_window"], PR["dom_reach"]
+    CH = max(64, len(items) // (JOBS * 8) + 1)
+    chunks = [(lo, min(len(items), lo + CH)) for lo in range(0, len(items), CH)]
+    dead = set()
+    if not NOD and cands:
+        for d_ in fork_map(_dom_chunk, chunks, JOBS):
+            dead.update(d_)
+    say(f"dominance: {len(dead)} of {len(cands)} sites dropped (a same-key site no worse in conflicts, lanes, needs, "
+        f"GND and cost){' [--nodom]' if NOD else ''}  ({time.time() - T0:.0f}s)")
+    alive = np.ones(len(items), bool)
+    alive[sorted(dead)] = False
+    _W["alive"], _W["acum"] = alive, np.concatenate([[0], np.cumsum(alive)])
+    T2 = time.time()
+    got = fork_map(_run_chunk, chunks, JOBS)
+    RUNS = np.concatenate([g[0] for g in got]) if got else np.zeros((0, 3), np.int32)
+    NPAIRS = int(sum(g[1] for g in got))
+    RL = RUNS[:, 2] - RUNS[:, 1] + 1 if len(RUNS) else np.zeros(0)
+    say(f"{NPAIRS} conflicting pairs among {int(alive.sum())} live items ({len(items)} listed) as {len(RUNS)} runs "
+        f"({int((RL > 1).sum())} cliques: an item + an interval of one group, {int((RL == 1).sum())} single pairs)  "
+        f"({time.time() - T2:.0f}s, {JOBS} jobs)")
+    NREF = opt(a, "--refcheck")
+    if NREF:
+        import random
+        okf = lambda p, q: PR["ok"][netix[p]][netix[q]]
+        vsf = lambda p, q: PR["vsep"][netix[p]][netix[q]]
+        PI = Idx()
+        for it in items:
+            PI.add(it["_bb"], it)
+        Dq = 2 * VR + CF.KMAX + 0.01
+        ids = list(range(len(items))) if NREF == "all" else random.Random(1).sample(range(len(items)), min(int(NREF), len(items)))
+        bad = 0
+        for i in ids:
+            v = set(_nbrs(i, False).tolist())
+            bb = items[i]["_bb"]
+            r = {jt["id"] for jt in PI.q((bb[0] - Dq, bb[1] - Dq, bb[2] + Dq, bb[3] + Dq))
+                 if jt["id"] != i and conflict_ref(items[i], jt, okf, vsf, VR)}
+            if v != r:
+                bad += 1
+                if bad <= 5:
+                    say(f"REFCHECK item {i}: vectorised-only {sorted(v - r)[:8]}, scalar-only {sorted(r - v)[:8]}")
+        say(f"REFCHECK {'PASS' if not bad else 'FAIL'}: {len(ids)} items, {bad} differ from the scalar conflict()")
+        if bad:
+            die("the vectorised conflict relation differs from the scalar one", 3)
+    if "--pairs" in a:                            # the old encoding, written out (tests, older readers)
+        D["conflicts"] = [[a_, j] for a_, l_, r_ in RUNS.tolist() for j in range(l_, r_ + 1) if alive[j]]
+    for it in items:
+        it.pop("_bb", None)
+    _W.clear()
+    D.update(dead=sorted(dead), npairs=NPAIRS, nruns=len(RUNS),
+             runs_b64=base64.b64encode(RUNS.astype("<i4").tobytes()).decode())
+    dump_json(D, out_p)
+    say(f"conf -> {out_p}  ({time.time() - T0:.0f}s); peak memory {rss_mb()[0]} MB (conf), {rss_mb()[1]} MB (a worker)")
+
+
 # ---------------------------------------------------------------------------------------- solve
+def conf_runs(m, D, var, x, f, s, bynet, sited, pairs=False):
+    """gen's runs [a, l, r] into the model. A run says: a conflicts with every live item of one group (a key's sites,
+    a line's places) whose id is in l..r -- and nothing between them is live and outside. A group holds one item
+    at most, so the run's pairs are together one clique: x_a + sum(group, l..r) <= 1. Per group, a ladder
+    G(l) = sum of the group's live x with id >= l, made only at the ids a run starts at or ends after (one
+    linear equality a step, exact: the group's sum is 0 or 1); a run is then the clause
+    (not x_a) or (not G(l)) or G(next after r). pairs=True writes every pair instead (the reference)."""
+    import base64
+    import numpy as np
+    R = D.get("runs_b64")
+    if not R:
+        return 0
+    RUNS = np.frombuffer(base64.b64decode(R), "<i4").reshape(-1, 3)
+    grp, members = {}, collections.defaultdict(list)
+    for k, cs in bynet.items():
+        for c in cs:
+            grp[c["id"]] = ("k", k)
+            members[("k", k)].append(c["id"])
+    for t in D["lines"]:
+        grp[t["id"]] = ("l", t["line"])
+        members[("l", t["line"])].append(t["id"])
+    for k, ids in members.items():
+        ids.sort()
+        if k[0] == "k" and k[1] not in sited:     # a group outside the nets has no sum <= 1 yet
+            m.AddAtMostOne([x[i] for i in ids])
+    if pairs:
+        n = 0
+        for a_, l_, r_ in RUNS.tolist():
+            if a_ not in var:
+                continue
+            for j in range(l_, r_ + 1):
+                if j in var:
+                    m.AddBoolOr([var[a_].Not(), var[j].Not()])
+                    n += 1
+        say(f"conflicts: {n} pairs from {len(RUNS)} runs (--pairs)")
+        return n
+    lad = collections.defaultdict(set)           # group -> the ids its ladder needs a G at
+    single, used = [], []
+    for a_, l_, r_ in RUNS.tolist():
+        if a_ not in var:
+            continue
+        g = grp.get(l_)
+        if g is None:                             # a stitch (its own group) or a site no longer live
+            for j in range(l_, r_ + 1):
+                if j in var:
+                    single.append((a_, j))
+            continue
+        ids = members[g]
+        lo = bisect.bisect_left(ids, l_)
+        hi = bisect.bisect_right(ids, r_)
+        if hi - lo <= 0:
+            continue
+        if hi - lo == 1:
+            single.append((a_, ids[lo]))
+            continue
+        lad[g].add(lo)
+        lad[g].add(hi)
+        used.append((a_, g, lo, hi))
+    Gv = {}
+    for g, pts in lad.items():
+        ids = members[g]
+        pts = sorted(pts)
+        nxt = None
+        for p in reversed(pts):
+            if p >= len(ids):
+                Gv[(g, p)] = None                  # past the group's last site: 0
+                nxt = (p, None)
+                continue
+            v = m.NewBoolVar("")
+            q = nxt[0] if nxt else len(ids)
+            m.Add(v == sum(var[i] for i in ids[p:q]) + (nxt[1] if nxt and nxt[1] is not None else 0))
+            Gv[(g, p)] = v
+            nxt = (p, v)
+    for a_, b_ in single:
+        m.AddBoolOr([var[a_].Not(), var[b_].Not()])
+    for a_, g, lo, hi in used:
+        hv = Gv[(g, hi)]
+        m.AddBoolOr([var[a_].Not(), Gv[(g, lo)].Not()] + ([hv] if hv is not None else []))
+    say(f"conflicts: {len(RUNS)} runs -> {len(single)} pairs + {len(used)} cliques (3-literal) over {len(Gv)} ladder steps "
+        f"in {len(lad)} groups")
+    return len(single) + len(used)
+
+
 def solve(a):
     from ortools.sat.python import cp_model
     pos = [x for i, x in enumerate(a) if not x.startswith("--") and (i == 0 or not a[i - 1].startswith("--")
                                                                    or a[i - 1] in ("--freeany",))]
     if len(pos) != 2:
         die("solve CANDS.json OUT.json [--free B,..] [--freeany] [--gnd new|old|off] [--gate G] [--need N] "
-            "[--atmost N] [--time S] [--workers N]")
+            "[--atmost N] [--time S] [--workers N] [--cost45 W] [--forbid PREFIX,..] [--freecost C]")
     T0 = time.time()
     D = load_json(pos[0])
     FREE = set(x for x in (opt(a, "--free") or "").split(",") if x)
@@ -732,6 +1398,8 @@ def solve(a):
     m = cp_model.CpModel()
     ZERO = m.NewConstant(0)
     C, ST, LO = D["cands"], D["stitches"], D["lines"]
+    DEAD = set(D.get("dead") or [])
+    C = [c for c in C if c["id"] not in DEAD]   # dominated sites: a live one no worse stands for each
     GR = D.get("gr")
     if GND != "off" and GR is None:
         GND = "off"
@@ -744,9 +1412,40 @@ def solve(a):
     for ys in byline.values():
         m.AddExactlyOne(ys)
     var = {**x, **s, **f}
+    OP = D.get("options") or {}                  # the spec's options: one BoolVar each
+    FORBID = [p_ for p_ in (opt(a, "--forbid") or "").split(",") if p_]
+    o = {}
+    for k, v in OP.items():
+        o[k] = m.NewBoolVar(f"o_{k}")
+        if v.get("dead") or any(k.startswith(p_) for p_ in FORBID):
+            m.Add(o[k] == 0)
+        var[f"o:{k}"] = o[k]
+    for g_, mode in (D.get("option_groups") or {}).items():
+        vs = [o[k] for k, v in OP.items() if v.get("group") == g_]
+        if vs:
+            if mode == "one":
+                m.AddExactlyOne(vs)
+            else:
+                m.AddAtMostOne(vs)
+
+    def need(lit, nd):
+        """lit -> every need: ["on", [names]] one of them on; ["off", name] it off"""
+        for kind, v in nd:
+            if kind == "on":
+                m.AddBoolOr([lit.Not()] + [o[q] for q in v if q in o])
+            elif v in o:
+                m.AddImplication(lit, o[v].Not())
+    for k, v in OP.items():
+        need(o[k], v.get("needs", []))
+        for q in v.get("excl", []):
+            if q in o:
+                m.AddBoolOr([o[k].Not(), o[q].Not()])
+    for c in C:
+        if c.get("needs"):
+            need(x[c["id"]], c["needs"])
     bynet = collections.defaultdict(list)
     for c in C:
-        bynet[c["net"]].append(c)
+        bynet[c.get("key", c["net"])].append(c)
     sited = {}
     for n in D["nets"]:
         sited[n] = m.NewBoolVar(f"n_{n}")
@@ -754,6 +1453,7 @@ def solve(a):
     for i, j in D["conflicts"]:
         if i in var and j in var:
             m.AddBoolOr([var[i].Not(), var[j].Not()])
+    NCL = conf_runs(m, D, var, x, f, s, bynet, sited, "--pairs" in a)
     if GND != "off":
         cov = collections.defaultdict(list)
         for t in ST:
@@ -772,7 +1472,7 @@ def solve(a):
     for bl in balls:
         fv[bl] = True if bl in FREE else (m.NewBoolVar(f"free_{bl}") if FREEANY else False)
     blk = collections.defaultdict(list)
-    for it in C + ST + LO:
+    for it in C + ST + LO + [dict(id=f"o:{k}", blocks=v.get("blocks", [])) for k, v in OP.items()]:
         for bb, k in it.get("blocks", []):
             if bb in balls:
                 blk[(bb, tuple(k))].append(it["id"])
@@ -827,11 +1527,25 @@ def solve(a):
         m.AddAtMostOne(ys)
     nf = [fv[bl] for bl in balls if not isinstance(fv[bl], bool)]
     LEN = sum(int(round(c["len"] * 100)) * x[c["id"]] for c in C)
+    W45 = int(opt(a, "--cost45") or 0)          # a 45-degree link's cost, in 0.01 mm of link (guide #48 (3): last resort)
+    N45 = sum(x[c["id"]] for c in C if c.get("s45"))
+    sat = dict(sited)                            # a key is met when sited, or dropped by an option that is on
+    for n in D["nets"]:
+        dr = [o[k] for k, v in OP.items() if n in v.get("drop", [])]
+        if dr:
+            sat[n] = m.NewBoolVar(f"sat_{n}")
+            m.AddMaxEquality(sat[n], [sited[n]] + dr)
     if NEED is not None:
-        m.Add(sum(sited.values()) >= int(NEED))
+        m.Add(sum(sat.values()) >= int(NEED))
     if ATMOST is not None:
-        m.Add(sum(sited.values()) <= int(ATMOST))
-    m.Maximize(sum(sited.values()) * 10**7 - sum(nf) * 10**5 - sum(s.values()) * 10**3 - LEN)
+        m.Add(sum(sat.values()) <= int(ATMOST))
+    if OP:                                        # keys met first, then options and freed balls by cost
+        WS, FC = 10**14, float(opt(a, "--freecost", 20))
+        OCOST = sum(int(round(v["cost"] * 100)) * o[k] for k, v in OP.items()) + int(round(FC * 100)) * sum(nf)
+        m.Maximize(sum(sat.values()) * WS - OCOST * 10**7 - sum(s.values()) * 10**5 - W45 * N45 - LEN)
+    else:
+        WS = 10**9
+        m.Maximize(sum(sited.values()) * 10**9 - sum(nf) * 10**7 - sum(s.values()) * 10**5 - W45 * N45 - LEN)
     sv = cp_model.CpSolver()
     sv.parameters.max_time_in_seconds = TL
     sv.parameters.num_workers = int(opt(a, "--workers", 2))
@@ -839,27 +1553,38 @@ def solve(a):
     name = sv.StatusName(st)
     status = "FEASIBLE-at-limit" if st == cp_model.FEASIBLE else name
     res = dict(tool="sitesolve", status=status, cands=str(pos[0]), terms=a[2:], free=sorted(FREE), freeany=FREEANY,
-               gnd=GND, gate=GATE, need=NEED, t=round(time.time() - T0, 1), N=len(D["nets"]),
-               bound_nets=math.ceil(sv.BestObjectiveBound() / 10**7 - 1e-6) if st in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None)
+               gnd=GND, gate=GATE, need=NEED, t=round(time.time() - T0, 1), N=len(D["nets"]), peak_mb=rss_mb()[0],
+               forbid=FORBID, bound_nets=math.ceil(sv.BestObjectiveBound() / WS - 1e-6) if st in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None)
     if st in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         nets = {}
         for c in C:
             if sv.Value(x[c["id"]]):
-                nets[c["net"]] = dict(via=c["via"], link=c["link"], end_x=c["ex"], len=c["len"], gnd_mm=c["gnd"],
+                nets[c.get("key", c["net"])] = dict(net=c["net"], end=c["end"], via=c["via"], link=c["link"],
+                                                    layer=c.get("layer"), s45=c.get("s45", False), end_x=c["ex"],
+                                                    len=c["len"], gnd_mm=c["gnd"],
                                       blocks=c["blocks"])
         res.update(sited=len(nets), failed=[n for n in D["nets"] if n not in nets], nets=nets,
+                   objective=round(sv.ObjectiveValue()),
                    gnd_stitch=[dict(via=t["via"], pour=t["pour"]) for t in ST if t["id"] in s and sv.Value(s[t["id"]])],
                    freed=sorted(bl for bl in balls if fv[bl] is True or (not isinstance(fv[bl], bool) and sv.Value(fv[bl]))),
                    lines={t["line"]: t["at"] for t in LO if sv.Value(f[t["id"]])},
                    match={bl: list(k) for (bl, k), y in mv.items() if sv.Value(y)},
                    link_mm=round(sum(v["len"] for v in nets.values()), 3))
+        if OP:
+            on = {k: OP[k]["cost"] for k in OP if sv.Value(o[k])}
+            res.update(options=on, option_cost=round(sum(on.values()), 3),
+                       dropped=sorted(n for n in D["nets"] if n not in nets and n in sat and sv.Value(sat[n])),
+                       met=sum(sv.Value(v) for v in sat.values()))
     else:
         res.update(sited=None, failed=None)
     with open(pos[1], "w") as fo:
         json.dump(res, fo, indent=1)
+    if OP and res.get("options") is not None:
+        say(f"options on ({len(res['options'])}, cost {res['option_cost']}): {', '.join(sorted(res['options']))}; "
+            f"dropped {res['dropped']}")
     say(f"{status} sited {res['sited']}/{res['N']} (bound {res['bound_nets']}) failed {res['failed']} "
         f"freed {res.get('freed')} stitches {len(res.get('gnd_stitch') or [])} lines {res.get('lines')} t={res['t']}s")
-    say(f"sites -> {pos[1]}")
+    say(f"sites -> {pos[1]}; peak memory {rss_mb()[0]} MB")
     return res
 
 
@@ -974,6 +1699,8 @@ def main():
         cmd = "table"
     if cmd == "gen":
         gen(rest)
+    elif cmd == "conf":
+        conf(rest)
     elif cmd == "solve":
         res = solve(rest)
         return 0 if res["status"] in ("OPTIMAL", "INFEASIBLE", "FEASIBLE-at-limit") else 1

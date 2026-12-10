@@ -18,6 +18,16 @@ x 11.0-13.0 kills S4 (edge 0.1 away) and S5 (inside).  By hand:
 All four through `table` (par.cmap, the table.tsv), then `run` on the same folder takes the cached
 candidates.
 
+THE SAME BOARD, KEYS AND OPTIONS (gen + solve direct), by hand:
+    keys S2a, S2b of one net S2 (S2b's region the one point (10.3, 10.0)), S3   -> 2: S2a, S2b share a via
+    pad_gap 1.0 | 0.5 (a site 0.725 from its own pad)                          -> none | one candidate
+    a key whose region leaves only lateral sites (straight45, max_lateral 0.3), --cost45 100 -> still sited, s45
+    options RQ1 (Q's via at (9.4, 10.0), cost 1), RQ2 (the other, cost 2), DROP5 (S5's key, 50):
+        solve                -> S0 + S2|S3 sited, RQ1 and DROP5 on, S5 dropped, 3 met
+        --forbid RQ,DROP     -> 1 sited, no option
+    group G "one": GA, GB add a Q pad on S2's, S3's link (cost 0), --forbid RQ,DROP -> one of them on,
+        the other's key sited
+
 THE BOARD TEST: board1 NORTHGAP r10c (gen10c.py + solve10c.py, hard-coded) against the same strip as a
 spec (board1_module/tmpWork/SITESOLVE/build_ng_spec.py): the rows of r10c/rows10c.json named below must
 come back with r10c's count and failing nets, and 8 of 8 INFEASIBLE (r10c STATE T6).  The copy must be
@@ -171,6 +181,134 @@ def synthetic():
            "run --pull P:0.6 on the table's folder: cached candidates, OPTIMAL 2/6")
 
 
+# ---------------------------------------------------------------------------------------- keys and options
+VPY = HERE.parent / ".venv/bin/python"
+
+
+def gen_solve(d, t, spec, tag, sterms=()):
+    sp, cf, so = Path(t) / f"spec_{tag}.json", Path(t) / f"c_{tag}.json.gz", Path(t) / f"s_{tag}.json"
+    sp.write_text(json.dumps(spec))
+    rc, txt = sh([sys.executable, TOOL, "gen", "--board", d, sp, cf])
+    if rc:
+        print(txt[-2000:])
+        return None, None
+    import gzip
+    D = json.load(gzip.open(cf, "rt"))
+    rc, txt = sh([VPY, TOOL, "solve", cf, so] + list(sterms))
+    if rc or not so.exists():
+        print(txt[-2000:])
+        return D, None
+    return D, json.loads(so.read_text())
+
+
+def keys_options():
+    print("== keys and options", flush=True)
+    with tempfile.TemporaryDirectory(prefix="sitesolve_o_") as t:
+        d = Path(t) / "board"
+        d.mkdir()
+        build(d)
+        base = {k: v for k, v in SPEC.items() if k != "pulls"}
+        # keys of one net, a per-key region, the shared via
+        sp = dict(base, nets={"S2a": {"net": "S2", "pad": "J1.3"},
+                              "S2b": {"net": "S2", "pad": "J1.3", "region": [10.3, 10.0, 10.3, 10.0]},
+                              "S3": {"pad": "J1.4"}})
+        D, R = gen_solve(d, t, sp, "keys")
+        ok(R is not None and R["status"] == "OPTIMAL" and sorted(R["nets"]) == ["S2a", "S2b"]
+           and R["nets"]["S2a"]["via"] == R["nets"]["S2b"]["via"],
+           f"two keys of S2 share one via, S3 left: {R and sorted(R['nets'])}")
+        ok(D is not None and D["keys"] == {"S2a": "S2", "S2b": "S2", "S3": "S3"}, f"keys name their net: {D and D['keys']}")
+        # pad_gap: the via's copper to its own pad
+        sp = dict(base, nets={"S2": {"pad": "J1.3", "region": [10.3, 11.0, 10.3, 11.0]}})
+        D, R = gen_solve(d, t, dict(sp, pad_gap=1.0), "pgap")
+        D2, R2 = gen_solve(d, t, dict(sp, pad_gap=0.5), "pgap2")
+        ok(D is not None and not D["cands"] and D2 is not None and len(D2["cands"]) == 1,
+           f"a site 0.725 from its own pad: pad_gap 1.0 kills it, 0.5 keeps it: {D and len(D['cands'])}, "
+           f"{D2 and len(D2['cands'])}")
+        # cost45: a 45-degree link costs length, never a site
+        sp = dict(base, nets={"S2": {"pad": "J1.3", "region": [10.4, 10.0, 10.6, 10.0],
+                                     "link": {"style": "straight45", "max_lateral": 0.3}}})
+        D, R = gen_solve(d, t, sp, "c45", ["--cost45", "100"])
+        ok(R is not None and R["sited"] == 1 and R["nets"]["S2"]["s45"],
+           f"per-key link straight45, only lateral sites, --cost45 100: still sited, 45: {R and R.get('nets')}")
+        # options: remove fixed copper at a cost, drop a key
+        opts = {"RQ1": {"cost": 1, "remove": [{"kind": "via", "at": [9.4, 10.0]}]},
+                "RQ2": {"cost": 2, "remove": [{"kind": "via", "at": [10.0, 9.55]}]},
+                "DROP5": {"cost": 50, "drop": ["S5"]}}
+        D, R = gen_solve(d, t, dict(base, options=opts), "opt")
+        ok(D is not None and D["options"]["RQ1"]["removes"] == 1 and D["options"]["RQ2"]["removes"] == 1,
+           f"each rip option matches its one via: {D and {k: v['removes'] for k, v in D['options'].items()}}")
+        ok(R is not None and R["status"] == "OPTIMAL" and R["sited"] == 2 and "S0" in R["nets"]
+           and sorted(R["options"]) == ["DROP5", "RQ1"] and R["dropped"] == ["S5"] and R["met"] == 3,
+           f"options: S0 + one more sited, RQ1 + DROP5 on, S5 dropped, 3 met -- "
+           f"{R and (R['status'], sorted(R['nets']), R.get('options'), R.get('dropped'), R.get('met'))}")
+        D, R = gen_solve(d, t, dict(base, options=opts), "optf", ["--forbid", "RQ,DROP"])
+        ok(R is not None and R["sited"] == 1 and not R["options"], f"--forbid RQ,DROP: 1 sited, no option -- "
+           f"{R and (R['sited'], R.get('options'))}")
+        # options that add copper, one of a group
+        pad = lambda x: {"kind": "pad", "net": "Q", "layers": ["F.Cu"], "rect": [x - 0.05, 10.95, x + 0.05, 11.05]}
+        gopts = dict(opts, GA={"cost": 0, "group": "G", "add": [pad(10.3)]},
+                     GB={"cost": 0, "group": "G", "add": [pad(10.6)]})
+        D, R = gen_solve(d, t, dict(base, options=gopts, option_groups={"G": "one"}), "grp", ["--forbid", "RQ,DROP"])
+        on = sorted(set(R["options"]) & {"GA", "GB"}) if R else []
+        ok(R is not None and R["sited"] == 1 and len(on) == 1
+           and sorted(R["nets"]) == (["S3"] if on == ["GA"] else ["S2"]),
+           f"group G one: one added pad, the other site taken -- {on} {R and sorted(R['nets'])}")
+        ok(D is not None and any(c.get("needs") for c in D["cands"]), "a site under an added pad carries its need")
+
+
+# ---------------------------------------------------------------------------------------- encodings
+def encodings():
+    """a dense case (six nets, a 4 x 2.5 mm field at 0.05 mm, straight45 links crossing): the vectorised conflicts
+    equal the scalar conflict() pair for pair (--refcheck all); the runs (cliques, ladder) give the same optimum and
+    the same INFEASIBLE as every pair written out (--pairs), with dominance on and off."""
+    print("== encodings: runs (cliques) = pairs, dominance keeps the optimum", flush=True)
+    import gzip
+    with tempfile.TemporaryDirectory(prefix="sitesolve_e_") as t:
+        d = Path(t) / "board"
+        d.mkdir()
+        build(d)
+        base = {k: v for k, v in SPEC.items() if k != "pulls"}
+        sp = dict(base, region=[9.0, 8.0, 13.0, 10.5], grid=0.05,
+                  link={"layer": "F.Cu", "style": "straight45", "axis": "y", "max_lateral": 0.4, "max_len": 3.0})
+        res = {}
+        for tag, gterms in (("dom", ["--refcheck", "all"]), ("nodom", ["--nodom", "--pairs"])):
+            spf, cf = Path(t) / f"spec_{tag}.json", Path(t) / f"c_{tag}.json.gz"
+            spf.write_text(json.dumps(sp))
+            rc, txt = sh([sys.executable, TOOL, "gen", "--board", d, spf, cf] + gterms)
+            if rc:
+                print(txt[-2000:])
+                ok(False, f"gen {tag} ran (rc {rc})")
+                return
+            if tag == "dom":
+                ok("REFCHECK PASS" in txt, "vectorised conflicts = scalar conflict(), every item: "
+                   + next((ln for ln in txt.splitlines() if "REFCHECK" in ln), "no REFCHECK line"))
+            D = json.load(gzip.open(cf, "rt"))
+            res[tag] = D
+            for stag, sterms in (("runs", []), ("pairs", ["--pairs"])):
+                if tag == "dom" and stag == "pairs":
+                    continue
+                so = Path(t) / f"s_{tag}_{stag}.json"
+                rc, txt = sh([VPY, TOOL, "solve", cf, so, "--cost45", "100", "--workers", "4"] + sterms)
+                R = json.loads(so.read_text()) if so.exists() else None
+                res[(tag, stag)] = R
+                if R and R.get("sited") is not None:
+                    so2 = Path(t) / f"s_{tag}_{stag}_n.json"
+                    sh([VPY, TOOL, "solve", cf, so2, "--need", str(R["sited"] + 1)] + sterms)
+                    res[(tag, stag, "inf")] = json.loads(so2.read_text())["status"] if so2.exists() else None
+        Dn, Dd = res["nodom"], res["dom"]
+        nc = len(Dn["cands"])
+        ok(nc > 300 and Dn["npairs"] == len(Dn["conflicts"]) and Dn["npairs"] > 5 * nc,
+           f"dense case: {nc} sites, {Dn['npairs']} pairs written out")
+        ok(Dd["npairs"] < Dn["npairs"] and len(Dd["dead"]) > 0,
+           f"dominance drops sites: {len(Dd['dead'])} of {len(Dd['cands'])}, pairs {Dd['npairs']} of {Dn['npairs']}")
+        P, Q, W = res[("nodom", "pairs")], res[("nodom", "runs")], res[("dom", "runs")]
+        key = lambda R: R and (R["status"], R.get("sited"), R.get("objective"))
+        ok(P and P["status"] == "OPTIMAL" and key(P) == key(Q) == key(W),
+           f"one optimum: pairs {key(P)}, runs {key(Q)}, runs+dominance {key(W)}")
+        inf = [res.get((k, s_, "inf")) for k, s_ in (("nodom", "pairs"), ("nodom", "runs"), ("dom", "runs"))]
+        ok(inf == ["INFEASIBLE"] * 3, f"--need optimum+1: INFEASIBLE by pairs, runs, runs+dominance: {inf}")
+
+
 # ---------------------------------------------------------------------------------------- board1 identity
 ID_ROWS = [("today's terms (base)", [], []),
            ("T2+T3 SOC 0.36 + AUD_FS", ["--pull", "VDD_SOC:0.36", "--drop", "AUD_FS", "--line", "AUD_FS"], [])]
@@ -218,6 +356,8 @@ def board_test(a):
 def main():
     a = sys.argv[1:]
     synthetic()
+    keys_options()
+    encodings()
     if "--board-test" in a:
         board_test(a)
     print(f"TEST_SITESOLVE {'PASS' if not FAILS else 'FAIL'}: {len(FAILS)} failure(s)")
