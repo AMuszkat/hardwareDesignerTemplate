@@ -496,6 +496,52 @@ def gate_rules():
            f"--free B2 (open on the base): 1 sited, a LEAD -- {R and R['sited']}")
 
 
+def exceptions():
+    """link style straight45 only as a via-link EXCEPTION ("exception": true): its bent sites are listed, a LEAD,
+    judged like any site but for the bend, and never chosen where a legal site meets the same keys (board1 R_LSJ r243)."""
+    print("== via-link exception term: straight45 + exception", flush=True)
+    with tempfile.TemporaryDirectory(prefix="sitesolve_x_") as t:
+        d = Path(t) / "board"
+        d.mkdir()
+        build(d)
+        base = {k: v for k, v in SPEC.items() if k != "pulls"}
+        L45 = {"layer": "F.Cu", "style": "straight45", "axis": "y", "max_lateral": 0.3}
+        sp = Path(t) / "spec_no.json"
+        sp.write_text(json.dumps(dict(base, nets={"S1": {"pad": "J1.2", "region": [10.2, 11.5, 10.2, 11.5]}}, link=L45)))
+        rc, txt = sh([sys.executable, TOOL, "gen", "--board", d, sp, Path(t) / "c_no.json.gz"])
+        ok(rc != 0 and "straight45" in txt and "exception" in txt, f"straight45 without \"exception\": refused (rc {rc})")
+        # the key's only site needs a bend: accepted as an exception, listed, a LEAD
+        D, R = gen_solve(d, t, dict(base, nets={"S1": {"pad": "J1.2", "region": [10.2, 11.5, 10.2, 11.5]}},
+                                    link=dict(L45, exception=True)), "only")
+        ok(D is not None and len(D["cands"]) == 1 and D["cands"][0].get("exc") and D["cands"][0].get("pad") == "J1.2",
+           f"straight45 + exception: one bent site, marked exc, pad J1.2 -- {D and [(c['via'], c.get('exc')) for c in D['cands']]}")
+        ex = (R or {}).get("exceptions") or []
+        ok(R is not None and R["sited"] == 1 and len(ex) == 1 and ex[0]["pad"] == "J1.2" and ex[0]["via"] == [10.2, 11.5]
+           and len(ex[0]["link"]) == 3 and any("via-link exception" in l_ for l_ in R.get("lead", [])),
+           f"solve: sited 1, the exception listed (net, pad, via, link), a LEAD -- {R and (R['sited'], ex, R.get('lead'))}")
+        # per key: a global straight link, one key's link an exception
+        D, R = gen_solve(d, t, dict(base, nets={"S1": {"pad": "J1.2", "region": [10.2, 11.5, 10.2, 11.5],
+                                                       "link": {"style": "straight45", "exception": True, "max_lateral": 0.3}}}),
+                         "perkey")
+        ok(D is not None and len(D["cands"]) == 1 and D["cands"][0].get("exc"), "per-key straight45 + exception: accepted")
+        # a legal site (axial, 0.50) beside a shorter bent one (0.44): the legal one wins; --costexc 0 takes the bent
+        two = {"S1": {"pad": "J1.2", "ends": [{"pts": [[0, 0]], "rel": True, "region": [10.0, 11.5, 10.0, 11.5]},
+                                              {"pts": [[0, 0]], "rel": True, "region": [10.1, 11.6, 10.1, 11.6]}]}}
+        sx = dict(base, nets=two, link=dict(L45, exception=True))
+        D, R = gen_solve(d, t, sx, "two")
+        ok(D is not None and sorted(bool(c.get("exc")) for c in D["cands"]) == [False, True],
+           f"two sites: one legal, one exception -- {D and [(c['via'], c.get('exc')) for c in D['cands']]}")
+        ok(R is not None and R["sited"] == 1 and R["nets"]["S1"]["via"] == [10.0, 11.5] and not R["exceptions"]
+           and not R.get("lead"), f"default --costexc: the legal site, no exception, no LEAD -- {R and R['nets']}")
+        D, R = gen_solve(d, t, sx, "two0", ["--costexc", "0"])
+        ok(R is not None and R["nets"]["S1"]["via"] == [10.1, 11.6] and len(R["exceptions"]) == 1,
+           f"--costexc 0: the shorter bent site -- {R and R['nets']}")
+        # everything but the bend is still judged: pad_gap 0.2 kills the bent site (0.126 from J1.2), not the axial (0.225)
+        D, R = gen_solve(d, t, dict(sx, pad_gap=0.2), "gap")
+        ok(D is not None and [c["via"] for c in D["cands"]] == [[10.0, 11.5]],
+           f"pad_gap still judged on an exception site -- {D and [c['via'] for c in D['cands']]}")
+
+
 # ---------------------------------------------------------------------------------------- encodings
 def encodings():
     """a dense case (six nets, a 4 x 3.75 mm field at 0.025 mm, diag45 links crossing): the vectorised conflicts
@@ -600,6 +646,7 @@ def main():
     rip_aware()
     via_pad()
     gate_rules()
+    exceptions()
     encodings()
     if "--board-test" in a:
         board_test(a)

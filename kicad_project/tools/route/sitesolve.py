@@ -29,7 +29,13 @@ GEN (pcbnew, tools/kpy) lists, for every net of the spec:
     test (walk, judge_link: one piece, centred, axial, a 45 unless the guide's via_link diag is "never";
     a field part's pad, an inner layer and a run over LINK_MAX are not judged, as route.py check's
     vialink gate judges them not); a site that fails is dropped.  "straight45" (an axial run plus a 45:
-    two pieces, which vialink fails as via-angle) is refused (board1 R_LSJ r243);
+    two pieces, which vialink fails as via-angle) is refused (board1 R_LSJ r243) -- unless that link
+    (global, per key or per end) also says "exception": true: then each bent site is a VIA-LINK
+    EXCEPTION candidate ("exc"), walked and judged like any site except its bend (via-angle); solve
+    charges it --costexc W (0.01 mm units, default 1000) on top of its 45, so a legal site always wins
+    at equal keys, lists every one chosen under "exceptions" (key, net, pad, via, link) and prints
+    "LEAD: N via-link exception(s)" -- route.py check fails each unless the user's
+    routing/vialink_exceptions.json declares it;
   * what each candidate BLOCKS: the (ball, lane) pairs of "exit_lanes" (exitlane.py's own judge and
     rule: lane width/2 + the stricter clearance), stub, link and via together;
   * GND stitch candidates ("gnd"): sites on gnd.grid in gnd.box inside a filled pour of gnd.net on
@@ -465,8 +471,8 @@ def _nbrs(a, fwd):
 
 def _dom_chunk(rng):
     """dominated cands in ids [lo, hi): b is dropped when a same-key a within the window has every conflict of
-    b's or fewer (N(a) <= N(b)), every lane b shuts or fewer, every need b has or fewer, no longer a link and no
-    45 where b has none, and (GND on) needs no stitch where b needs one -- ties broken by the lower id."""
+    b's or fewer (N(a) <= N(b)), every lane b shuts or fewer, every need b has or fewer, no longer a link, no
+    45 and no via-link exception where b has none, and (GND on) needs no stitch where b needs one -- ties broken by the lower id."""
     import numpy as np
     lo, hi = rng
     C, info, W, R2 = _W["conf"], _W["info"], _W["win"], _W["domr"] ** 2
@@ -475,7 +481,7 @@ def _dom_chunk(rng):
 
     def ge(p, q):                                   # p at least as good as q
         ip, iq = info[p], info[q]
-        if ip[0] > iq[0] + 1e-12 or ip[1] > iq[1] or not ip[2] <= iq[2] or not ip[3] <= iq[3]:
+        if ip[0] > iq[0] + 1e-12 or ip[1] > iq[1] or ip[5] > iq[5] or not ip[2] <= iq[2] or not ip[3] <= iq[3]:
             return False
         if ip[4] is not None and (iq[4] is None or not ip[4] >= iq[4]):    # GND: p's stitches cover q's
             return False
@@ -575,14 +581,15 @@ def gen(a):
     AX = LINK.get("axis", "y")
     STYLE = LINK.get("style", "straight")
 
-    def style_ok(st, where):
-        if st == "straight45":
+    def style_ok(st, where, exc=False):
+        if st == "straight45" and not exc:
             die(f"{where}: link style \"straight45\" draws an axial run and a 45 -- two pieces, which vialink fails "
                 "(via-angle) and route.py check refuses; a key link is ONE straight segment: \"straight\" (axial) "
-                "or \"diag45\" (axial or a single 45, max_lateral its reach)")
-        if st not in ("straight", "diag45"):
-            die(f"{where}: link style {st!r} (straight or diag45)")
-    style_ok(STYLE, "spec link")
+                "or \"diag45\" (axial or a single 45, max_lateral its reach) -- or \"straight45\" with "
+                "\"exception\": true, each bent site a via-link exception (a LEAD)")
+        if st not in ("straight", "diag45", "straight45"):
+            die(f"{where}: link style {st!r} (straight, diag45, or straight45 with \"exception\": true)")
+    style_ok(STYLE, "spec link", bool(LINK.get("exception")))
     DXW = float(LINK.get("max_lateral", 0.0))
     MAXLEN = LINK.get("max_len")
     GRID = float(S.get("grid", 0.025))
@@ -1032,12 +1039,16 @@ def gen(a):
         def AsDegrees(s_):
             return 0.0
 
-    def vl_judge(net, x, y, r, segs, vias=(), add_pads=(), rm=frozenset()):
+    def vl_judge(net, x, y, r, segs, vias=(), add_pads=(), rm=frozenset(), bend_ok=False):
         """vialink.walk + judge_link on the new tracks segs [(A, B, hw, layer)] of a new via at (x, y), radius r:
         None when every link walked passes (a 45 too unless the guide's via_link diag is "never"; a field part's
         pad, the pad the via stands in, an inner layer and a run over LINK_MAX are not judged -- route.py check's
         vialink gate does not judge them), else "KIND REF.PAD".  vias: the net's other vias [(x, y, r)];
-        add_pads: [(REF.NUM, layer, rect)] an option adds; rm: the pads (REF.NUM) an option takes away."""
+        add_pads: [(REF.NUM, layer, rect)] an option adds; rm: the pads (REF.NUM) an option takes away.
+        bend_ok: a via-link EXCEPTION site (link style straight45 + "exception": true) -- its bend is not judged
+        (via-angle; or via-offset with the link out of the pad's centre: the jog lies inside the via's copper, so
+        vialink walks one axial piece ending off the via centre); everything else (the link out of the pad
+        centre, pad gap, clearances, edge) is, as for any site."""
         vp = (FMn(x), FMn(y))
         for lname, lid in OUTER.items():
             sg = [q for q in segs if q[3] == lname]
@@ -1058,6 +1069,8 @@ def gen(a):
                 j = VL.judge_link(nm, p, lid, chain, via_end, vp)
                 if j is None or j[0] == "skip" or (j[0] == "via-45" and VL_DIAG != "never"):
                     continue
+                if bend_ok and (j[0] == "via-angle" or (j[0] == "via-offset" and j[1].get("off_pad", 9) < 0.01)):
+                    continue                     # the bend, or its jog inside the via's copper (out of the pad centre)
                 return f"{j[0]} {nm}"
         return None
 
@@ -1092,7 +1105,7 @@ def gen(a):
                     extra = max(0.0, max(MINCLR, cls_clr(n)) - float(SCLR))
                 ok = link_ok(n, P, hw, lay, extra) >= 0 and min(edge_seg(p, q, hw) for p, q in zip(P, P[1:])) >= 0
             lk = {**LINK, **(d.get("link") or {}), **(E.get("link") or {})}   # per key, per end: the link's own terms
-            style_ok(lk.get("style", STYLE), f"{key}: link")
+            style_ok(lk.get("style", STYLE), f"{key}: link", bool(lk.get("exception")))
             for k in (E.get("opt_on") or []) + (E.get("opt_off") or []):
                 if k not in OPTS:
                     die(f"{key}: end option {k!r} is not in the spec's options")
@@ -1100,6 +1113,7 @@ def gen(a):
             ENDS[key].append(dict(x=P[-1][0], y=P[-1][1], pts=[list(p) for p in P], segs=segs, ok=ok, needs=eneeds,
                                   blocks=blocks(n, None, segs), ll=lk.get("layer", LL), ax=lk.get("axis", AX),
                                   style=lk.get("style", STYLE), dxw=float(lk.get("max_lateral", DXW)),
+                                  pad=d.get("pad"),
                                   maxlen=lk.get("max_len", MAXLEN), reg=E.get("region") or d.get("region") or REG))
         say(f"{key}: ends " + ", ".join(f"({E['x']}, {E['y']}){'' if E['ok'] else ' FAILS'}"
                                         f"{' blocks ' + str(len(E['blocks'])) if E['blocks'] else ''}" for E in ENDS[key]))
@@ -1111,8 +1125,12 @@ def gen(a):
         if du < 1e-9:
             if dv > 1e-9:
                 out.append([(ue, ve), (u, v)])
-        elif STYLE == "diag45" and du <= DXW + 1e-9 and abs(dv - du) < 1e-6:
+        elif STYLE in ("diag45", "straight45") and du <= DXW + 1e-9 and abs(dv - du) < 1e-6:
             out.append([(ue, ve), (u, v)])           # ONE 45-degree segment (vialink: one piece)
+        elif STYLE == "straight45" and du <= DXW + 1e-9 and dv > du + 1e-9:
+            sv = 1 if v > ve else -1                 # an axial run + a 45, either order: a via-link EXCEPTION
+            out.append([(ue, ve), (ue, v - sv * du), (u, v)])   # (style_ok admits it only with "exception": true)
+            out.append([(ue, ve), (u, ve + sv * du), (u, v)])
         if AX != "y":
             out = [[(q[1], q[0]) for q in p] for p in out]
         return out
@@ -1134,7 +1152,7 @@ def gen(a):
                 continue
             ex, ey = E["x"], E["y"]
             AXe, STe, DXe, MLe, LLe, REG = E["ax"], E["style"], E["dxw"], E["maxlen"], E["ll"], E["reg"]
-            lat = DXe if STe == "diag45" else 0.0
+            lat = DXe if STe in ("diag45", "straight45") else 0.0
             if AXe == "y":
                 xs = span(max(REG[0], ex - lat), min(REG[2], ex + lat), ex, GRID)
                 ys = span(REG[1], REG[3], ey, GRID)
@@ -1185,7 +1203,8 @@ def gen(a):
             nvl = collections.Counter()
             for (x, y) in list(best):
                 pts = best[(x, y)][1]
-                w_ = vl_judge(n, x, y, VR, E["segs"] + [(p, q, LW / 2, LLe) for p, q in zip(pts, pts[1:])])
+                w_ = vl_judge(n, x, y, VR, E["segs"] + [(p, q, LW / 2, LLe) for p, q in zip(pts, pts[1:])],
+                              bend_ok=len(pts) > 2)
                 if w_:
                     nvl[w_.split()[0]] += 1
                     del best[(x, y)]
@@ -1202,8 +1221,9 @@ def gen(a):
                 s45 = any(abs(q[0] - p[0]) > 1e-9 and abs(q[1] - p[1]) > 1e-9 for p, q in zip(pts, pts[1:]))
                 bl = sorted(set(E["blocks"]) | set(blocks(n, (x, y), lsegs)))
                 ng = min([math.hypot(gx - x, gy - y) for gx, gy in gnd_vias] or [9e9])
+                exc = len(pts) > 2                   # a bent link: only straight45 + "exception" draws one
                 out.append(dict(net=n, key=key, end=ei, ex=ex, via=[x, y], link=[list(p) for p in pts],
-                                  s45=s45, layer=LLe,
+                                  s45=s45, layer=LLe, **({"exc": True, "pad": E["pad"]} if exc else {}),
                                   len=round(Ln, 4), segs=[[list(p), list(q), hw, l] for p, q, hw, l in E["segs"] + lsegs],
                                   blocks=[[bb, list(k)] for bb, k in bl], gnd=round(ng, 4),
                                   **({"needs": needs_json(nl)} if nl else {})))
@@ -1484,7 +1504,8 @@ def conf(a):
     for c in cands:
         info[c["id"]] = (c["len"], int(bool(c.get("s45"))), frozenset((bb, tuple(k)) for bb, k in c["blocks"]),
                          frozenset((k, tuple(v) if isinstance(v, list) else v) for k, v in c.get("needs", [])),
-                         None if (not G or GR is None or c["gnd"] <= GR) else frozenset(covs[c["id"]]))
+                         None if (not G or GR is None or c["gnd"] <= GR) else frozenset(covs[c["id"]]),
+                         int(bool(c.get("exc"))))
     _W["info"], _W["win"], _W["domr"] = info, PR["dom_window"], PR["dom_reach"]
     CH = max(64, len(items) // (JOBS * 8) + 1)
     chunks = [(lo, min(len(items), lo + CH)) for lo in range(0, len(items), CH)]
@@ -1629,7 +1650,7 @@ def solve(a):
                                                                    or a[i - 1] in ("--freeany",))]
     if len(pos) != 2:
         die("solve CANDS.json OUT.json [--free B,..] [--freeany] [--gnd new|old|off] [--gate G] [--need N] "
-            "[--atmost N] [--time S] [--workers N] [--cost45 W] [--forbid PREFIX,..] [--freecost C]")
+            "[--atmost N] [--time S] [--workers N] [--cost45 W] [--costexc W] [--forbid PREFIX,..] [--freecost C]")
     T0 = time.time()
     D = load_json(pos[0])
     FREEX = set(x for x in (opt(a, "--free") or "").split(",") if x)
@@ -1793,6 +1814,8 @@ def solve(a):
     LEN = sum(int(round(c["len"] * 100)) * x[c["id"]] for c in C)
     W45 = int(opt(a, "--cost45") or 0)          # a 45-degree link's cost, in 0.01 mm of link (guide #48 (3): last resort)
     N45 = sum(x[c["id"]] for c in C if c.get("s45"))
+    WEXC = int(opt(a, "--costexc") or 1000)     # a via-link exception site's cost, in 0.01 mm of link, on top of its 45
+    NEXC = sum(x[c["id"]] for c in C if c.get("exc"))
     sat = dict(sited)                            # a key is met when sited, or dropped by an option that is on
     for n in D["nets"]:
         dr = [o[k] for k, v in OP.items() if n in v.get("drop", [])]
@@ -1806,10 +1829,10 @@ def solve(a):
     if OP:                                        # keys met first, then options and freed balls by cost
         WS, FC = 10**14, float(opt(a, "--freecost", 20))
         OCOST = sum(int(round(v["cost"] * 100)) * o[k] for k, v in OP.items()) + int(round(FC * 100)) * sum(nf)
-        m.Maximize(sum(sat.values()) * WS - OCOST * 10**7 - sum(s.values()) * 10**5 - W45 * N45 - LEN)
+        m.Maximize(sum(sat.values()) * WS - OCOST * 10**7 - sum(s.values()) * 10**5 - W45 * N45 - WEXC * NEXC - LEN)
     else:
         WS = 10**9
-        m.Maximize(sum(sited.values()) * 10**9 - sum(nf) * 10**7 - sum(s.values()) * 10**5 - W45 * N45 - LEN)
+        m.Maximize(sum(sited.values()) * 10**9 - sum(nf) * 10**7 - sum(s.values()) * 10**5 - W45 * N45 - WEXC * NEXC - LEN)
     sv = cp_model.CpSolver()
     sv.parameters.max_time_in_seconds = TL
     sv.parameters.num_workers = int(opt(a, "--workers", 2))
@@ -1826,6 +1849,7 @@ def solve(a):
             if sv.Value(x[c["id"]]):
                 nets[c.get("key", c["net"])] = dict(net=c["net"], end=c["end"], via=c["via"], link=c["link"],
                                                     layer=c.get("layer"), s45=c.get("s45", False), end_x=c["ex"],
+                                                    **({"exc": True} if c.get("exc") else {}),
                                                     len=c["len"], gnd_mm=c["gnd"],
                                       blocks=c["blocks"])
         res.update(sited=len(nets), failed=[n for n in D["nets"] if n not in nets], nets=nets,
@@ -1837,6 +1861,15 @@ def solve(a):
                    lines={t["line"]: t["at"] for t in LO if sv.Value(f[t["id"]])},
                    match={bl: list(k) for (bl, k), y in mv.items() if sv.Value(y)},
                    link_mm=round(sum(v["len"] for v in nets.values()), 3))
+        exs = [dict(key=c.get("key", c["net"]), net=c["net"], pad=c.get("pad"), via=c["via"], link=c["link"])
+               for c in C if c.get("exc") and sv.Value(x[c["id"]])]
+        res["exceptions"] = exs
+        if exs:
+            LEADS.append(f"{len(exs)} via-link exception(s): bent links (straight45) that route.py check fails "
+                         "unless each is in routing/vialink_exceptions.json")
+            say(f"LEAD: {len(exs)} via-link exception(s)")
+            for e_ in exs:
+                say(f"  exception {e_['key']} {e_['pad']} via {e_['via']} link {e_['link']}")
         if OP:
             on = {k: OP[k]["cost"] for k in OP if sv.Value(o[k])}
             res.update(options=on, option_cost=round(sum(on.values()), 3),

@@ -89,6 +89,13 @@ typed, else inside the board folder (`routing/R1.json`).
   gate does), and `--free` beyond them or `--freeany` prints LEAD. A lead is still a lead: the plan passes
   `route.py check` on a copy before the count is called closed. PROOF: test_sitesolve.py `gate_rules` (10 fail on
   the old gen/solve).
+  THE EXCEPTION TERM: `"link": {"style": "straight45", "exception": true}` (global, per key or per end) counts bent
+  links as via-link EXCEPTIONS -- a term only the user grants (`routing/vialink_exceptions.json`). Each bent site is
+  marked `exc` and judged like any site but for its bend (vialink's via-angle, or via-offset with the link out of
+  the pad centre: a jog inside the via's copper); solve charges it `--costexc W` (0.01 mm units, default 1000) on top
+  of its 45, so a legal site wins wherever one meets the same keys, lists each chosen one under `"exceptions"` (key,
+  net, pad, via, link) and prints `LEAD: N via-link exception(s)`. Without `"exception"` straight45 still dies.
+  PROOF: test_sitesolve.py `exceptions` (board1 R_LSJ r243: the J1 strip's 55/55 rested on bent links).
 - **`partalts.py` -- every legal site of a small part (any pin count), as a sitesolve option group.**
   `tools/kpy tools/route/partalts.py --board COPY REF BOX OUT.json --rots 0,90,180,270 --sides F,B --path x0,y0,x1,y1
   --end NETS --join NETS [--companion CREF:CPAD@PAD] [--viabars SPEC] [--workers N]`: each pad's net is a moving END
