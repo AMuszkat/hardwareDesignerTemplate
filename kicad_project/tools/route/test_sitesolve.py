@@ -21,7 +21,8 @@ candidates.
 THE SAME BOARD, KEYS AND OPTIONS (gen + solve direct), by hand:
     keys S2a, S2b of one net S2 (S2b's region the one point (10.3, 10.0)), S3   -> 2: S2a, S2b share a via
     pad_gap 1.0 | 0.5 (a site 0.725 from its own pad)                          -> none | one candidate
-    a key whose region leaves only lateral sites (straight45, max_lateral 0.3), --cost45 100 -> still sited, s45
+    S5 whose region is the one point (11.7, 11.5), 0.5 east and 0.5 north (diag45, max_lateral 0.6),
+        --cost45 100                                                          -> still sited, one 45 piece
     options RQ1 (Q's via at (9.4, 10.0), cost 1), RQ2 (the other, cost 2), DROP5 (S5's key, 50):
         solve                -> S0 + S2|S3 sited, RQ1 and DROP5 on, S5 dropped, 3 met
         --forbid RQ,DROP     -> 1 sited, no option
@@ -32,12 +33,28 @@ VIA TO PAD, OWN NET (via_pad): an option's via 0.100 from its own net's pad (pad
 live; centred in a capacitor's pad live, off centre over its edge dead, in an inductor's pad dead unless
 "via_in_pad" names it; a same-net track onto the pad live.
 
+THE GATES' OWN RULES (board1 R_LSJ r243: a count closed 133/133 whose plan failed route.py check, 84 DRC):
+    link style straight45 (an axial run + a 45: two pieces)                   -> gen refuses it
+    S5 from a stub 0.3 east of its pad, link north to (11.5, 11.5)            -> dropped by vialink (two pieces)
+    S5 from a stub 0.2 north, link on north to (11.2, 11.5)                   -> kept (one straight piece)
+    Board Setup copper-to-edge 0.5, placement.json hole_to_edge 0.85; S0 keys from abs ends at y 12.0,
+        their via at y 11.0: x 0.6 (copper 0.4) dropped, x 0.9 (hole 0.8) dropped, x 1.0 kept
+    S0 options near J1.1: BENT (via (9.2, 11.5), J1.1 -> (9.7, 11.5) -> via: two pieces) dead,
+        vialink via-angle J1.1; STRAIGHT (via (9.7, 11.4), axial) and DIAG (one 45) live;
+        EDGEP a pad 0.3 from the edge dead (edge copper pad), EDGEH a via at x 0.9 dead (edge hole
+        via), EDGEOK at x 1.0 live, EDGES a track at x 0.3 dead (edge copper track)
+    solve on a hand-made candidates file: A1 shut on the base board (preblocked, base_fail), B2 a
+        ring-2 ball whose one lane the only site shuts: default -> OPTIMAL, A1 free, 0 sited (check
+        agrees); before base_fail it was INFEASIBLE; --freeany -> 1 sited, B2 a lead ball, LEAD printed;
+        --free B2 -> LEAD printed
+
 THE BOARD TEST: board1 NORTHGAP r10c (gen10c.py + solve10c.py, hard-coded) against the same strip as a
 spec (board1_module/tmpWork/SITESOLVE/build_ng_spec.py): the rows of r10c/rows10c.json named below must
 come back with r10c's count and failing nets, and 8 of 8 INFEASIBLE (r10c STATE T6).  The copy must be
 outside kicad_project/ (a copy inside a board folder IS that board to every tool).
 The last line is `TEST_SITESOLVE PASS|FAIL: n failure(s)`; exit 0 pass, 1 fail, 2 cannot run.
 """
+import gzip
 import json
 import subprocess
 import sys
@@ -153,7 +170,7 @@ def build(d, parts=False):
     # the project file, written after the board (rules and the one class the count reads)
     (Path(d) / "synth.kicad_pro").write_text(json.dumps({
         "board": {"design_settings": {"rules": {"min_clearance": 0.1, "min_hole_clearance": 0.1,
-                                                "min_hole_to_hole": 0.25}}},
+                                                "min_hole_to_hole": 0.25, "min_copper_edge_clearance": 0.5}}},
         "meta": {"filename": "synth.kicad_pro", "version": 1},
         "net_settings": {"classes": [{"name": "Default", "clearance": 0.1, "track_width": 0.1,
                                       "via_diameter": 0.4, "via_drill": 0.2}], "meta": {"version": 3}}}, indent=1))
@@ -243,12 +260,12 @@ def keys_options():
         ok(D is not None and not D["cands"] and D2 is not None and len(D2["cands"]) == 1,
            f"a site 0.725 from its own pad: pad_gap 1.0 kills it, 0.5 keeps it: {D and len(D['cands'])}, "
            f"{D2 and len(D2['cands'])}")
-        # cost45: a 45-degree link costs length, never a site
-        sp = dict(base, nets={"S2": {"pad": "J1.3", "region": [10.4, 10.0, 10.6, 10.0],
-                                     "link": {"style": "straight45", "max_lateral": 0.3}}})
+        # cost45: a 45-degree link costs length, never a site; diag45 draws it as ONE segment
+        sp = dict(base, nets={"S5": {"pad": "J1.6", "region": [11.7, 11.5, 11.7, 11.5],
+                                     "link": {"style": "diag45", "max_lateral": 0.6}}})
         D, R = gen_solve(d, t, sp, "c45", ["--cost45", "100"])
-        ok(R is not None and R["sited"] == 1 and R["nets"]["S2"]["s45"],
-           f"per-key link straight45, only lateral sites, --cost45 100: still sited, 45: {R and R.get('nets')}")
+        ok(R is not None and R["sited"] == 1 and R["nets"]["S5"]["s45"] and len(R["nets"]["S5"]["link"]) == 2,
+           f"per-key link diag45, the one site a 45 away, --cost45 100: sited, one 45 segment: {R and R.get('nets')}")
         # options: remove fixed copper at a cost, drop a key
         opts = {"RQ1": {"cost": 1, "remove": [{"kind": "via", "at": [9.4, 10.0]}]},
                 "RQ2": {"cost": 2, "remove": [{"kind": "via", "at": [10.0, 9.55]}]},
@@ -364,7 +381,6 @@ def via_pad():
         TRK     an S0 track onto J1.1                              -> live (a connection)
         via_in_pad refs (C|L)\\d+                                  -> ININD live"""
     print("== via to pad, own net", flush=True)
-    import gzip
     with tempfile.TemporaryDirectory(prefix="sitesolve_v_") as t:
         d = Path(t) / "board"
         d.mkdir()
@@ -393,9 +409,96 @@ def via_pad():
                 ok(good, f"{tag} {k}: {'live' if w is None else 'dead, ' + w} -- dead_by {got}")
 
 
+# ---------------------------------------------------------------------------------------- the gates' own rules
+def gate_rules():
+    """a count's model no looser than route.py check: one-piece links by vialink's own test, the board edge,
+    an option's own via links, the exit gate's base balls (board1 R_LSJ r243 lsjb3c 133/133 -> CHECK FAIL)."""
+    print("== the gates' own rules: link pieces, board edge, option via links, base balls", flush=True)
+    with tempfile.TemporaryDirectory(prefix="sitesolve_g_") as t:
+        d = Path(t) / "board"
+        d.mkdir()
+        build(d)
+        (d / "placement.json").write_text(json.dumps({"hole_to_edge": 0.85}))
+        base = {k: v for k, v in SPEC.items() if k != "pulls"}
+        base["box"] = [0.0, 4.0, 14.0, 13.0]
+
+        def gen(spec, tag):
+            sp, cf = Path(t) / f"spec_{tag}.json", Path(t) / f"c_{tag}.json.gz"
+            sp.write_text(json.dumps(spec))
+            rc, txt = sh([sys.executable, TOOL, "gen", "--board", d, sp, cf])
+            return rc, txt, (json.load(gzip.open(cf, "rt")) if not rc and cf.exists() else None)
+        # 1. straight45 is refused
+        rc, txt, _ = gen(dict(base, nets={"S2": {"pad": "J1.3"}},
+                              link={"layer": "F.Cu", "style": "straight45", "axis": "y", "max_lateral": 0.3}), "s45")
+        ok(rc != 0 and "straight45" in txt and "two pieces" in txt, f"link style straight45 refused (rc {rc})")
+        # 2. a stub + link is judged by vialink: two pieces dropped, one straight piece kept
+        rc, txt, D = gen(dict(base, nets={"S5": {"pad": "J1.6", "ends": [{"pts": [[0, 0], [0.3, 0]], "rel": True}],
+                                                 "region": [11.5, 11.5, 11.5, 11.5]}}), "bent")
+        ok(D is not None and not D["cands"] and "1 by vialink" in txt,
+           f"a stub east + link north (two pieces): no site, vialink drops it -- {D and len(D['cands'])}")
+        rc, txt, D = gen(dict(base, nets={"S5": {"pad": "J1.6", "ends": [{"pts": [[0, 0], [0, -0.2]], "rel": True}],
+                                                 "region": [11.2, 11.5, 11.2, 11.5]}}), "coll")
+        ok(D is not None and len(D["cands"]) == 1, f"a stub north + link north (one piece): kept -- {D and len(D['cands'])}")
+        # 3. key sites at the board edge (copper 0.5 from Board Setup, hole 0.85 from placement.json)
+        ek = {f"E{x}": {"net": "S0", "ends": [{"pts": [[x / 10, 12.0]]}], "region": [x / 10, 11.0, x / 10, 11.0]}
+              for x in (6, 9, 10)}
+        rc, txt, D = gen(dict(base, nets=ek), "edgek")
+        got = sorted({c["key"] for c in D["cands"]}) if D else None
+        ru = (D or {}).get("rules", {})
+        ok(got == ["E10"] and ru.get("copper_to_edge") == 0.5 and ru.get("hole_to_edge") == 0.85,
+           f"edge keys: x 0.6 (copper 0.4) and 0.9 (hole 0.8) dropped, x 1.0 kept: {got} "
+           f"{(ru.get('copper_to_edge'), ru.get('hole_to_edge'))}")
+        # 4. an option's own via links and its copper at the edge
+        seg = lambda a, b: {"kind": "seg", "net": "S0", "layer": "F.Cu", "a": a, "b": b, "width": 0.1}
+        via = lambda x, y: {"kind": "via", "net": "S0", "at": [x, y]}
+        opts = {"BENT": {"cost": 1, "add": [via(9.2, 11.5), seg([9.7, 12.0], [9.7, 11.5]), seg([9.7, 11.5], [9.2, 11.5])]},
+                "STRAIGHT": {"cost": 1, "add": [via(9.7, 11.4), seg([9.7, 12.0], [9.7, 11.4])]},
+                "DIAG": {"cost": 1, "add": [via(9.2, 11.5), seg([9.7, 12.0], [9.2, 11.5])]},
+                "EDGEP": {"cost": 1, "add": [{"kind": "pad", "net": "S0", "layers": ["F.Cu"], "rect": [0.3, 9.9, 0.5, 10.1]}]},
+                "EDGEH": {"cost": 1, "add": [via(0.9, 10.0)]},
+                "EDGEOK": {"cost": 1, "add": [via(1.0, 10.0)]}, "EDGES": {"cost": 1, "add": [seg([0.3, 5.0], [0.3, 6.0])]}}
+        exp = {"BENT": "vialink via-angle J1.1", "STRAIGHT": None, "DIAG": None, "EDGEP": "edge copper pad",
+               "EDGEH": "edge hole via", "EDGEOK": None, "EDGES": "edge copper track"}
+        rc, txt, D = gen(dict(base, nets={"S3": {"pad": "J1.4"}}, options=opts), "opts")
+        if D is None:
+            print(txt[-2000:])
+            ok(False, f"gate_rules options: gen ran (rc {rc})")
+        else:
+            for k, w in exp.items():
+                got = list(D["options"][k].get("dead_by", {}))
+                good = (not D["options"][k]["dead"]) if w is None else (
+                    bool(got) and got[0] == w and f"DEAD {k}: {w}" in txt)
+                ok(good, f"option {k}: {'live' if w is None else 'dead, ' + w} -- dead_by {got}")
+    # 5. solve leaves free exactly the balls the base board shuts (route.py check's exit gate); looser is a LEAD
+    with tempfile.TemporaryDirectory(prefix="sitesolve_b_") as t:
+        D = dict(nets=["K"], cands=[dict(id=0, net="K", key="K", end=0, ex=0.0, via=[0.0, 0.0], link=[[0.0, 1.0], [0.0, 0.0]],
+                                         len=1.0, segs=[], blocks=[["B2", [1, 0]]], gnd=9.0)],
+                 stitches=[], lines=[], conflicts=[], options={}, gate="assign", gr=None,
+                 balls={"A1": dict(net="a", ring=1, keys=[[0, 1]], plan_keys=[], x=0.0),
+                        "B2": dict(net="b", ring=2, keys=[[1, 0]], plan_keys=[], x=1.0)},
+                 preblocked=[["A1", [0, 1]]], base_fail={"assign": ["A1"], "plan": ["A1"], "strict": ["A1"]})
+        cf = Path(t) / "c.json"
+        cf.write_text(json.dumps(D))
+        out = {}
+        for tag, terms in (("def", []), ("any", ["--freeany"]), ("free", ["--free", "B2"])):
+            so = Path(t) / f"s_{tag}.json"
+            rc, txt = sh([VPY, TOOL, "solve", cf, so] + terms)
+            out[tag] = (json.loads(so.read_text()) if so.exists() else None, txt)
+        R, txt = out["def"]
+        ok(R is not None and R["status"] == "OPTIMAL" and R["sited"] == 0 and R["freed"] == ["A1"] and "LEAD" not in txt,
+           f"default: the base board's shut ball A1 free, B2 kept, 0 sited, no LEAD -- "
+           f"{R and (R['status'], R['sited'], R.get('freed'))}")
+        R, txt = out["any"]
+        ok(R is not None and R["sited"] == 1 and R["lead_balls"] == ["B2"] and "LEAD" in txt and "--freeany" in txt,
+           f"--freeany: 1 sited by shutting B2, a LEAD -- {R and (R['sited'], R.get('lead_balls'))}")
+        R, txt = out["free"]
+        ok(R is not None and R["sited"] == 1 and "LEAD: --free B2" in txt,
+           f"--free B2 (open on the base): 1 sited, a LEAD -- {R and R['sited']}")
+
+
 # ---------------------------------------------------------------------------------------- encodings
 def encodings():
-    """a dense case (six nets, a 4 x 2.5 mm field at 0.05 mm, straight45 links crossing): the vectorised conflicts
+    """a dense case (six nets, a 4 x 3.75 mm field at 0.025 mm, diag45 links crossing): the vectorised conflicts
     equal the scalar conflict() pair for pair (--refcheck all); the runs (cliques, ladder) give the same optimum and
     the same INFEASIBLE as every pair written out (--pairs), with dominance on and off."""
     print("== encodings: runs (cliques) = pairs, dominance keeps the optimum", flush=True)
@@ -405,8 +508,8 @@ def encodings():
         d.mkdir()
         build(d)
         base = {k: v for k, v in SPEC.items() if k != "pulls"}
-        sp = dict(base, region=[9.0, 8.0, 13.0, 10.5], grid=0.05,
-                  link={"layer": "F.Cu", "style": "straight45", "axis": "y", "max_lateral": 0.4, "max_len": 3.0})
+        sp = dict(base, region=[9.0, 8.0, 13.0, 11.75], grid=0.025,
+                  link={"layer": "F.Cu", "style": "diag45", "axis": "y", "max_lateral": 0.4, "max_len": 3.0})
         res = {}
         for tag, gterms in (("dom", ["--refcheck", "all"]), ("nodom", ["--nodom", "--pairs"])):
             spf, cf = Path(t) / f"spec_{tag}.json", Path(t) / f"c_{tag}.json.gz"
@@ -496,6 +599,7 @@ def main():
     keys_options()
     rip_aware()
     via_pad()
+    gate_rules()
     encodings()
     if "--board-test" in a:
         board_test(a)

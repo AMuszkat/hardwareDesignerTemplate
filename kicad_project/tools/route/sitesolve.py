@@ -23,8 +23,13 @@ GEN (pcbnew, tools/kpy) lists, for every net of the spec:
     alternative ("ends": [{"pts": [[x, y], ...], "rel": false, "width": W, "layer": L}]; "rel" makes the
     points offsets from the pad).  A stub that fails the fixed copper at "stub_clearance" is dropped.
   * every via SITE on the grid anchored at the end (x = ex + i*grid, y = ey + j*grid) inside "region",
-    no further than "link.max_lateral" across the link axis, with the SHORTEST legal link: "straight"
-    (along "link.axis" only) or "straight45" (straight plus one 45-degree run, either order);
+    no further than "link.max_lateral" across the link axis, its link ONE straight segment from the end:
+    "straight" (along "link.axis" only, the default) or "diag45" (axial, or a single 45-degree segment
+    reaching max_lateral at most).  Every site's stub + link is walked and judged by vialink.py's own
+    test (walk, judge_link: one piece, centred, axial, a 45 unless the guide's via_link diag is "never";
+    a field part's pad, an inner layer and a run over LINK_MAX are not judged, as route.py check's
+    vialink gate judges them not); a site that fails is dropped.  "straight45" (an axial run plus a 45:
+    two pieces, which vialink fails as via-angle) is refused (board1 R_LSJ r243);
   * what each candidate BLOCKS: the (ball, lane) pairs of "exit_lanes" (exitlane.py's own judge and
     rule: lane width/2 + the stricter clearance), stub, link and via together;
   * GND stitch candidates ("gnd"): sites on gnd.grid in gnd.box inside a filled pour of gnd.net on
@@ -39,7 +44,12 @@ larger of the two nets' class clearances and Board Setup's minimum clearance -- 
 route.py reads them.  Every gap is tested at clearance + "margin".  Two new vias stand at least
 r1 + r2 + clearance apart (same net too) and drill/2 + drill/2 + Board Setup's hole-to-hole; a new via's
 drill keeps Board Setup's hole clearance to other copper.  Not modelled: a custom .kicad_dru rule other
-than the exit-lane rule, copper-to-edge, pad-local overrides.  Layer names are the board's own.
+than the exit-lane rule, pad-local overrides.  Layer names are the board's own.
+BOARD EDGE: every site's via (copper and hole), link and stub, every stitch, line and option add keeps
+copper-to-edge (the guide's "copper to edge", else Board Setup's -- route.edge_min, what route.py check
+holds) and hole-to-edge (placement.json "hole_to_edge", as place.py reads it); "edge": {"copper": mm,
+"hole": mm} in the spec overrides either.  A site that fails is dropped, an option dead
+(`DEAD opt: edge copper|hole via|track|pad`).
 Via size: "via" [dia, drill], else the first net's class via.  Link width: "link.width", else the class's.
 WHAT-IF TERMS (each named in the spec, chosen on the command line, so a table row is a set of terms):
   --pull NAME:D   "pulls": {NAME: {"net", "layer", "verts": [x0, y0, x1, y1], "dir": [dx, dy]}} -- that
@@ -70,11 +80,18 @@ OPTIONS (in the solve, not on the command line): "options": {NAME: {"cost", "gro
   pad's); else the option is dead, `DEAD opt: viapad REF.PAD (...)`.  An option's own added pad holds
   a via only when the add names its "ref" (and "pad").  A same-net track on a pad is its connection.
   (board1 R_LSJ r242 relay6: a GND via 0.100 from U100.5 and a +1V8 via in L104.2 passed gen.)
+  AN OPTION'S OWN VIA LINKS: each via an option adds is walked over that option's added tracks of its
+  net (on F/B), to the net's pads the option does not take away and the pads it adds, and judged by
+  vialink.py's own test as a site's link is; a link that fails kills the option,
+  `DEAD opt: vialink KIND REF.PAD` (board1 R_LSJ r243: re-lays that passed gen failed route.py check).
 
 SOLVE (CP-SAT, tools/.venv): at most one site a net; no two conflicting items; the EXIT GATE of the
 lanes (exitlane.evaluate's: assign -- every ring-1 ball's straight lane free and every ring-2 ball
 matched to a free lane of its own; plan -- assign and each ring-2 ball's planned lane free; strict --
-no lane shut), except the balls --free names (or --freeany chooses, each a cost); GND (--gnd new: a
+no lane shut), except the balls SHUT ON THE BASE BOARD under that gate (gen's base_fail, from
+exitlane.judge_entry -- route.py check fails only a ball the plan shuts that the base had open, so the
+count and the check agree by default) and the balls --free names; --free beyond the base set and
+--freeany (any ball, each a cost) are LOOSER than the check and print LEAD; GND (--gnd new: a
 site with no GND via within reach needs a chosen new stitch within reach; old: only the vias there; off:
 ignored).  Objective: nets sited, then fewest freed balls, then fewest stitches, then link length
 (--cost45 W: a 45-degree link costs W x 0.01 mm).  With options: keys met (sited or dropped), then the
@@ -556,7 +573,16 @@ def gen(a):
     LINK = S.get("link", {})
     LL = LINK.get("layer", "F.Cu")
     AX = LINK.get("axis", "y")
-    STYLE = LINK.get("style", "straight45")
+    STYLE = LINK.get("style", "straight")
+
+    def style_ok(st, where):
+        if st == "straight45":
+            die(f"{where}: link style \"straight45\" draws an axial run and a 45 -- two pieces, which vialink fails "
+                "(via-angle) and route.py check refuses; a key link is ONE straight segment: \"straight\" (axial) "
+                "or \"diag45\" (axial or a single 45, max_lateral its reach)")
+        if st not in ("straight", "diag45"):
+            die(f"{where}: link style {st!r} (straight or diag45)")
+    style_ok(STYLE, "spec link")
     DXW = float(LINK.get("max_lateral", 0.0))
     MAXLEN = LINK.get("max_len")
     GRID = float(S.get("grid", 0.025))
@@ -571,6 +597,16 @@ def gen(a):
     MINCLR = RB.clearance or 0.0
     H2H = RB.hole_to_hole or 0.0
     HCLR = M(b.GetDesignSettings().m_HoleClearance)
+    sys.path.insert(0, str(HERE.parent / "copper"))
+    import vialink as VL                         # the via-link rule, its own walk and judge (route.py check's gate)
+    import guide as GU
+    GD = RB.gates or {}
+    VL_DIAG = (GD.get("via_link") or {}).get("diag", "last resort")
+    VL_FIELD = {r_ for r_, _b in GU.field_parts(b, GD, pcbnew)} | {f_["ref"] for f_ in GD.get("field_vias", [])}
+    ED = S.get("edge") or {}
+    EDGE_CU, EDGE_SRC = (float(ED["copper"]), "spec edge.copper") if "copper" in ED else RT.edge_min(RB)
+    EDGE_H = ED.get("hole", RB.hole_edge)
+    EDGE_HSRC = "spec edge.hole" if "hole" in ED else "placement.json hole_to_edge"
 
     cc = {}
 
@@ -613,6 +649,7 @@ def gen(a):
     OPTOF = {}                                   # id(fixed item) -> ("rm", (names..)) | ("add", name)
     OPTIT = collections.defaultdict(list)        # option -> its added items
     OPTRM = collections.Counter()
+    RMIT = collections.defaultdict(list)         # option -> the fixed items it removes
 
     def sel_match(sl, kind, n, l, pts, ref=None):
         if "net" in sl and not re.fullmatch(sl["net"], n):
@@ -646,6 +683,7 @@ def gen(a):
             OPTOF[id(it)] = ("rm", tuple(sorted(set(nm))))
             for k in set(nm):
                 OPTRM[k] += 1
+                RMIT[k].append(it)
         return it
 
     def addseg(n, l, P, Q, hw, kind=None, ref=None):
@@ -696,10 +734,14 @@ def gen(a):
             die(f"--drop {k}: no track of {S['drops'][k]['net']} on {S['drops'][k]['layer']} inside its box")
     pads = {}
     PADREF = {}                                  # id(pad item) -> (ref, pad number): the via-to-pad test of options
+    PADOBJ = collections.defaultdict(list)       # (net, outer layer id) -> [(REF.NUM, pad, x, y)]: vialink's walk
     for f in b.GetFootprints():
         for p in f.Pads():
             x, y = M(p.GetPosition().x), M(p.GetPosition().y)
             pads[f"{f.GetReference()}.{p.GetNumber()}"] = (x, y, leaf(p.GetNetname()))
+            for lid in (pcbnew.F_Cu, pcbnew.B_Cu):
+                if p.IsOnLayer(lid):
+                    PADOBJ[(leaf(p.GetNetname()), lid)].append((f"{f.GetReference()}.{p.GetNumber()}", p, x, y))
             if not inbox(x, y):
                 continue
             n = leaf(p.GetNetname())
@@ -905,6 +947,8 @@ def gen(a):
         pre = sorted({(bb, tuple(k)) for bb, k in R["blocked"] if bb in balls})
         say(f"exit gate {R['gate']} ({XL['ref']}): {len(LANES)} lanes of {len(balls)} balls outside the nets, "
             f"{len(pre)} shut by the board already; rule {R['rule'].source}")
+        say("base board's shut balls (solve leaves them free, as route.py check does): " + "; ".join(
+            f"{g_} {len(set(R['gate_balls'][g_]) & set(balls))}" for g_ in GATES))
     NEED = {}
 
     def need(L, net):
@@ -927,6 +971,95 @@ def gen(a):
                     out.add((L["ball"], tuple(L["key"])))
                     break
         return sorted(out)
+
+    # ------------------------------------------------------------ the board edge (route.py check's edge rules)
+    XB = [BOX[0] - 4, BOX[1] - 4, BOX[2] + 4, BOX[3] + 4]   # every new copper's reach: box, key pads, ends, adds
+
+    def grow(x, y, g):
+        XB[:] = [min(XB[0], x - g), min(XB[1], y - g), max(XB[2], x + g), max(XB[3], y + g)]
+    for key in NETS:
+        d = S["nets"][key] or {}
+        if d.get("pad") in pads:
+            grow(*pads[d["pad"]][:2], 4)
+        for E in d.get("ends") or []:
+            for q in ([] if E.get("rel") else E["pts"]):
+                grow(q[0], q[1], 4)
+    for o in OPTS.values():
+        for A in o.get("add", []):
+            for q in [A[k_] for k_ in ("at", "a", "b") if k_ in A] + ([A["rect"][:2], A["rect"][2:]] if "rect" in A else []):
+                grow(q[0], q[1], 1)
+    EG = [(e0, e1) for e0, e1 in RB.edge_segs() if rect_seg(XB, e0, e1) <= max(EDGE_CU, float(EDGE_H or 0)) + 1.0]
+    say(f"board edge: copper {EDGE_CU} mm ({EDGE_SRC}), hole "
+        + (f"{EDGE_H} mm ({EDGE_HSRC})" if EDGE_H is not None else "not tested (no hole_to_edge in placement.json)")
+        + f"; {len(EG)} outline segment(s) within reach")
+
+    def edge_seg(A, B, hw):
+        """a track's copper to the board edge, less the minimum (< 0: too near)"""
+        return RT.edge_clearance(EG, tuple(A), tuple(B), hw) - EDGE_CU if EG else 9.0
+
+    def edge_via(x, y, r, drill):
+        """(margin, "copper"|"hole") of a via to the board edge"""
+        if not EG:
+            return 9.0, ""
+        c = RT.edge_clearance(EG, (x, y), None, r) - EDGE_CU
+        h = RT.edge_clearance(EG, (x, y), None, drill / 2) - float(EDGE_H) if EDGE_H is not None and drill else 9.0
+        return (c, "copper") if c <= h else (h, "hole")
+
+    # ------------------------------------------------------------ vialink's own test on new copper
+    FMn, VV = pcbnew.FromMM, pcbnew.VECTOR2I
+    OUTER = {b.GetLayerName(pcbnew.F_Cu): pcbnew.F_Cu, b.GetLayerName(pcbnew.B_Cu): pcbnew.B_Cu}
+
+    class _Seg:                                  # a track not on the board, as vialink's walk reads one
+        def __init__(s_, u):
+            s_.m_Uuid, s_.u = s_, u
+
+        def AsString(s_):
+            return s_.u
+
+    class _Pad:                                  # a pad an option adds, as vialink reads a pad
+        def __init__(s_, rect):
+            s_.ps = pcbnew.SHAPE_POLY_SET()
+            s_.ps.NewOutline()
+            for px, py in ((rect[0], rect[1]), (rect[2], rect[1]), (rect[2], rect[3]), (rect[0], rect[3])):
+                s_.ps.Append(FMn(px), FMn(py))
+
+        def GetEffectivePolygon(s_, *a_):
+            return s_.ps
+
+        def GetOrientation(s_):
+            return s_
+
+        def AsDegrees(s_):
+            return 0.0
+
+    def vl_judge(net, x, y, r, segs, vias=(), add_pads=(), rm=frozenset()):
+        """vialink.walk + judge_link on the new tracks segs [(A, B, hw, layer)] of a new via at (x, y), radius r:
+        None when every link walked passes (a 45 too unless the guide's via_link diag is "never"; a field part's
+        pad, the pad the via stands in, an inner layer and a run over LINK_MAX are not judged -- route.py check's
+        vialink gate does not judge them), else "KIND REF.PAD".  vias: the net's other vias [(x, y, r)];
+        add_pads: [(REF.NUM, layer, rect)] an option adds; rm: the pads (REF.NUM) an option takes away."""
+        vp = (FMn(x), FMn(y))
+        for lname, lid in OUTER.items():
+            sg = [q for q in segs if q[3] == lname]
+            if not sg:
+                continue
+            geo = []
+            for i, (A, B, hw, _l) in enumerate(sg):
+                m_ = _Seg(f"s{i}")
+                geo.append((m_, m_.u, (FMn(A[0]), FMn(A[1])), (FMn(B[0]), FMn(B[1])), FMn(2 * hw)))
+            np_ = [(nm, p) for nm, p, px, py in PADOBJ.get((net, lid), ())
+                   if nm not in rm and math.hypot(px - x, py - y) < VL.LINK_MAX + 2]
+            np_ += [(nm, _Pad(rc)) for nm, l_, rc in add_pads if l_ == lname]
+            host = {nm for nm, p in np_ if p.GetEffectivePolygon(lid).Contains(VV(*vp))}
+            vn = [(vp, FMn(r))] + [((FMn(a_), FMn(b_)), FMn(r_)) for a_, b_, r_ in vias]
+            for nm, p, chain, via_end in VL.walk(vp, FMn(r), geo, vn, np_, lid):
+                if nm in host or nm.split(".")[0] in VL_FIELD:
+                    continue
+                j = VL.judge_link(nm, p, lid, chain, via_end, vp)
+                if j is None or j[0] == "skip" or (j[0] == "via-45" and VL_DIAG != "never"):
+                    continue
+                return f"{j[0]} {nm}"
+        return None
 
     # ------------------------------------------------------------ ends
     ENDS = {}
@@ -957,8 +1090,9 @@ def gen(a):
                 extra = (clr(n, n) - float(SCLR)) if SCLR is not None and FLAT is not None else 0.0
                 if SCLR is not None and FLAT is None:
                     extra = max(0.0, max(MINCLR, cls_clr(n)) - float(SCLR))
-                ok = link_ok(n, P, hw, lay, extra) >= 0
+                ok = link_ok(n, P, hw, lay, extra) >= 0 and min(edge_seg(p, q, hw) for p, q in zip(P, P[1:])) >= 0
             lk = {**LINK, **(d.get("link") or {}), **(E.get("link") or {})}   # per key, per end: the link's own terms
+            style_ok(lk.get("style", STYLE), f"{key}: link")
             for k in (E.get("opt_on") or []) + (E.get("opt_off") or []):
                 if k not in OPTS:
                     die(f"{key}: end option {k!r} is not in the spec's options")
@@ -973,16 +1107,12 @@ def gen(a):
     def shapes(ex, ey, x, y, AX=AX, STYLE=STYLE, DXW=DXW):
         u, v, ue, ve = (x, y, ex, ey) if AX == "y" else (y, x, ey, ex)       # v runs along the axis
         du, dv = abs(u - ue), abs(v - ve)
-        sv = 1 if v > ve else -1
         out = []
         if du < 1e-9:
             if dv > 1e-9:
                 out.append([(ue, ve), (u, v)])
-        elif STYLE == "straight45" and du <= DXW + 1e-9:
-            if dv >= du - 1e-9:
-                out.append([(ue, ve), (ue, v - sv * du), (u, v)] if dv - du > 1e-9 else [(ue, ve), (u, v)])
-            if dv > du + 1e-9:
-                out.append([(ue, ve), (u, ve + sv * du), (u, v)])
+        elif STYLE == "diag45" and du <= DXW + 1e-9 and abs(dv - du) < 1e-6:
+            out.append([(ue, ve), (u, v)])           # ONE 45-degree segment (vialink: one piece)
         if AX != "y":
             out = [[(q[1], q[0]) for q in p] for p in out]
         return out
@@ -1004,14 +1134,14 @@ def gen(a):
                 continue
             ex, ey = E["x"], E["y"]
             AXe, STe, DXe, MLe, LLe, REG = E["ax"], E["style"], E["dxw"], E["maxlen"], E["ll"], E["reg"]
-            lat = DXe if STe == "straight45" else 0.0
+            lat = DXe if STe == "diag45" else 0.0
             if AXe == "y":
                 xs = span(max(REG[0], ex - lat), min(REG[2], ex + lat), ex, GRID)
                 ys = span(REG[1], REG[3], ey, GRID)
             else:
                 xs = span(REG[0], REG[2], ex, GRID)
                 ys = span(max(REG[1], ey - lat), min(REG[3], ey + lat), ey, GRID)
-            best, kill = {}, collections.Counter()
+            best, kill, nedge = {}, collections.Counter(), 0
             for x in xs:
                 for y in ys:
                     shp = shapes(ex, ey, x, y, AXe, STe, DXe)
@@ -1030,9 +1160,15 @@ def gen(a):
                             kill.update(ks)
                     if g < 0 or not vok:
                         continue
+                    if EG and edge_via(x, y, VR, VD)[0] < 0:
+                        nedge += 1
+                        continue
                     for pts in shp:
                         Ln = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(pts, pts[1:]))
                         if MLe is not None and Ln > MLe + 1e-9:
+                            continue
+                        if EG and min(edge_seg(p, q, LW / 2) for p, q in zip(pts, pts[1:])) < 0:
+                            nedge += 1
                             continue
                         nl = set(nd)
                         if (x, y) in best and best[(x, y)][0] <= Ln and len(best[(x, y)][2]) <= len(nl):
@@ -1046,6 +1182,18 @@ def gen(a):
                         if (x, y) in best and (len(best[(x, y)][2]), best[(x, y)][0]) <= (len(nl), Ln):
                             continue
                         best[(x, y)] = (Ln, pts, nl)
+            nvl = collections.Counter()
+            for (x, y) in list(best):
+                pts = best[(x, y)][1]
+                w_ = vl_judge(n, x, y, VR, E["segs"] + [(p, q, LW / 2, LLe) for p, q in zip(pts, pts[1:])])
+                if w_:
+                    nvl[w_.split()[0]] += 1
+                    del best[(x, y)]
+                    if any(abs(x - wx) < 1e-6 and abs(y - wy) < 1e-6 for wx, wy in WHY):
+                        msgs.append(f"WHY {key} ({x}, {y}): vialink {w_}")
+            if nedge or nvl:
+                msgs.append(f"{key} end {ei}: dropped {nedge} site(s) at the board edge, "
+                            f"{sum(nvl.values())} by vialink" + (f" ({dict(nvl)})" if nvl else ""))
             if kill:
                 msgs.append(f"WHYKEY {key} end {ei}: {len(best)} sites; sites one net alone kills (within max_len; net/layer/kind, (rm): an option removes it): "
                     + ", ".join(f"{k} x{v}" for k, v in kill.most_common(8)))
@@ -1099,7 +1247,7 @@ def gen(a):
                 if not cov:
                     continue
                 g, vok = via_ok(G.get("net", "GND"), x, y)
-                if g < 0 or not vok:
+                if g < 0 or not vok or (EG and edge_via(x, y, VR, VD)[0] < 0):
                     continue
                 pl = in_pour(x, y)
                 if not pl:
@@ -1118,7 +1266,7 @@ def gen(a):
         for c in span(Ld["at"][0], Ld["at"][1], Ld["at"][0], float(Ld.get("grid", GRID))):
             pts = [(c, Ld["span"][0]), (c, Ld["span"][1])] if Ld.get("dir", "v") == "v" else \
                   [(Ld["span"][0], c), (Ld["span"][1], c)]
-            if link_ok(Ld["net"], pts, lw / 2, Ld["layer"]) < 0:
+            if link_ok(Ld["net"], pts, lw / 2, Ld["layer"]) < 0 or (EG and edge_seg(pts[0], pts[1], lw / 2) < 0):
                 continue
             sg = [(pts[0], pts[1], lw / 2, Ld["layer"])]
             lopts.append(dict(id=len(cands) + len(stitches) + len(lopts), line=k, net=Ld["net"], at=c,
@@ -1232,6 +1380,37 @@ def gen(a):
                 bl |= set(blocks(it[1], (it[3], it[4]), []))
             elif it[0] == "s":
                 bl |= set(blocks(it[1], None, [(it[3], it[4], it[5], it[2])]))
+        for it in OPTIT[k] if EG else ():      # the board edge (route.py check's edge rules)
+            if it[0] == "c":
+                e_, kd = edge_via(it[3], it[4], it[5], it[6])
+                at_ = f"via ({it[3]}, {it[4]})"
+            elif it[0] == "s":
+                e_, kd, at_ = edge_seg(it[3], it[4], it[5]), "copper", f"track {list(it[3])}-{list(it[4])}"
+            else:
+                r_ = it[3]
+                cs_ = [(r_[0], r_[1]), (r_[2], r_[1]), (r_[2], r_[3]), (r_[0], r_[3])]
+                e_, kd, at_ = min(edge_seg(cs_[i], cs_[(i + 1) % 4], 0.0) for i in range(4)), "copper", f"pad {list(r_)}"
+            if e_ < 0:
+                w = f"edge {kd} {at_.split()[0]}"
+                dby[w] += 1
+                dead.append(f"{it[1]} {at_}: {w} ({e_:.3f} under {EDGE_CU if kd == 'copper' else EDGE_H})")
+        ovias = [it for it in OPTIT[k] if it[0] == "c" and it[6]]
+        if ovias:                                # its own vias' links, by vialink's own walk and judge
+            rmp = {f"{PADREF[id(jt)][0]}.{PADREF[id(jt)][1]}" for jt in RMIT[k] if id(jt) in PADREF}
+            apads = [(f"{PADREF[id(it)][0]}.{PADREF[id(it)][1]}", it[2], it[3]) for it in OPTIT[k] if it[0] == "r"]
+            for it in ovias:
+                sg = [(jt[3], jt[4], jt[5], jt[2]) for jt in OPTIT[k] if jt[0] == "s" and jt[1] == it[1]]
+                if not sg:
+                    continue
+                vs = [(jt[3], jt[4], jt[5]) for jt in ovias if jt is not it and jt[1] == it[1]]
+                for jt in FX.q((it[3] - 4, it[4] - 4, it[3] + 4, it[4] + 4)):
+                    oj = OPTOF.get(id(jt))
+                    if jt[0] == "c" and jt[6] and jt[1] == it[1] and not (oj and (oj[0] == "add" or k in oj[1])):
+                        vs.append((jt[3], jt[4], jt[5]))
+                w = vl_judge(it[1], it[3], it[4], it[5], sg, vs, apads, rmp)
+                if w:
+                    dby[f"vialink {w}"] += 1
+                    dead.append(f"{it[1]} via ({it[3]}, {it[4]}): vialink {w}")
         for kk in o.get("drop", []):
             if kk not in NETS:
                 die(f"option {k}: drop {kk!r} is not a key")
@@ -1256,10 +1435,12 @@ def gen(a):
     out = dict(tool="sitesolve", args=a, spec=str(spec_p), board=str(bdir),
                board_sha1=hashlib.sha1(pcb.read_bytes()).hexdigest()[:12],
                rules=dict(clearance=FLAT if FLAT is not None else "classes", margin=MARG, via=VIA, link_width=LW,
-                          min_clearance=MINCLR, hole_to_hole=H2H, hole_clearance=HCLR),
+                          min_clearance=MINCLR, hole_to_hole=H2H, hole_clearance=HCLR,
+                          copper_to_edge=EDGE_CU, hole_to_edge=EDGE_H, via_link_diag=VL_DIAG),
                nets=NETS, keys={k: RN(k) for k in NETS}, pad_gap=PGAP, ends={n: [dict(x=E["x"], y=E["y"], pts=E["pts"], ok=E["ok"], blocks=[[bb, list(k)] for bb, k in E["blocks"]])
                                     for E in ENDS[n]] for n in NETS},
                gate=R["gate"] if R else None, balls=balls, preblocked=[[bb, list(k)] for bb, k in pre],
+               base_fail={g_: sorted(set(R["gate_balls"][g_]) & set(balls)) for g_ in GATES} if R else {},
                gnd_net=gnd_net if G else None, gnd_vias=gnd_vias, gr=GR, neck=NECK, dropped=dropped,
                cands=cands, stitches=stitches, lines=lopts, conflicts=[], pairing=pairing,
                options=optout, option_groups=S.get("option_groups") or {})
@@ -1451,7 +1632,7 @@ def solve(a):
             "[--atmost N] [--time S] [--workers N] [--cost45 W] [--forbid PREFIX,..] [--freecost C]")
     T0 = time.time()
     D = load_json(pos[0])
-    FREE = set(x for x in (opt(a, "--free") or "").split(",") if x)
+    FREEX = set(x for x in (opt(a, "--free") or "").split(",") if x)
     FREEANY = "--freeany" in a
     GND = opt(a, "--gnd", "new")
     if GND not in ("new", "old", "off"):
@@ -1459,6 +1640,22 @@ def solve(a):
     GATE = opt(a, "--gate") or D.get("gate") or "assign"
     if GATE not in GATES:
         die(f"--gate takes {', '.join(GATES)}")
+    # the balls route.py check lets stay shut: those the BASE board shuts under the gate (exitlane.judge_entry,
+    # its own function); anything looser is a LEAD, not a count the check agrees with
+    if D.get("base_fail") is None:
+        say("this candidates file has no base_fail (gen before 2026-12-10): no ball is free by default -- regenerate it")
+    BASEF = set((D.get("base_fail") or {}).get(GATE, [])) & set(D["balls"])
+    FREE = BASEF | FREEX
+    LEADS = []
+    if BASEF:
+        say(f"exit gate {GATE}: {len(BASEF)} ball(s) shut on the base board stay free, as route.py check lets them: "
+            + ",".join(sorted(BASEF)))
+    if FREEX - BASEF:
+        LEADS.append(f"--free {','.join(sorted(FREEX - BASEF))}: open on the base board, route.py check fails them shut")
+    if FREEANY:
+        LEADS.append("--freeany: any ball may be shut, each at --freecost -- looser than route.py check's exit gate")
+    for l_ in LEADS:
+        say("LEAD: " + l_)
     NEED = opt(a, "--need")
     ATMOST = opt(a, "--atmost")
     TL = float(opt(a, "--time", 600))
@@ -1620,6 +1817,7 @@ def solve(a):
     name = sv.StatusName(st)
     status = "FEASIBLE-at-limit" if st == cp_model.FEASIBLE else name
     res = dict(tool="sitesolve", status=status, cands=str(pos[0]), terms=a[2:], free=sorted(FREE), freeany=FREEANY,
+               base_free=sorted(BASEF), lead=LEADS,
                gnd=GND, gate=GATE, need=NEED, t=round(time.time() - T0, 1), N=len(D["nets"]), peak_mb=rss_mb()[0],
                forbid=FORBID, bound_nets=math.ceil(sv.BestObjectiveBound() / WS - 1e-6) if st in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None)
     if st in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -1634,6 +1832,8 @@ def solve(a):
                    objective=round(sv.ObjectiveValue()),
                    gnd_stitch=[dict(via=t["via"], pour=t["pour"]) for t in ST if t["id"] in s and sv.Value(s[t["id"]])],
                    freed=sorted(bl for bl in balls if fv[bl] is True or (not isinstance(fv[bl], bool) and sv.Value(fv[bl]))),
+                   lead_balls=sorted(bl for bl in balls if bl not in BASEF and (fv[bl] is True or (
+                       not isinstance(fv[bl], bool) and sv.Value(fv[bl])))),
                    lines={t["line"]: t["at"] for t in LO if sv.Value(f[t["id"]])},
                    match={bl: list(k) for (bl, k), y in mv.items() if sv.Value(y)},
                    link_mm=round(sum(v["len"] for v in nets.values()), 3))
@@ -1651,6 +1851,9 @@ def solve(a):
             f"dropped {res['dropped']}")
     say(f"{status} sited {res['sited']}/{res['N']} (bound {res['bound_nets']}) failed {res['failed']} "
         f"freed {res.get('freed')} stitches {len(res.get('gnd_stitch') or [])} lines {res.get('lines')} t={res['t']}s")
+    if LEADS:
+        say(f"LEAD, not a count route.py check agrees with ({'; '.join(LEADS)}); balls shut beyond the base board's: "
+            f"{res.get('lead_balls')}")
     say(f"sites -> {pos[1]}; peak memory {rss_mb()[0]} MB")
     return res
 

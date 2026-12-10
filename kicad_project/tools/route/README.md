@@ -79,6 +79,16 @@ typed, else inside the board folder (`routing/R1.json`).
   own net, or stands centred in a pad of a part the spec's `"via_in_pad": {"refs": REGEX}` allows (default
   `C\d+`; add the board's modules), else `DEAD opt: viapad REF.PAD (...)`; a same-net track on a pad stays
   legal. PROOF: test_sitesolve.py `via_pad` (fails 6 on the old gen).
+  TRAP: a count's model looser than the gates closes a count whose plan fails check -- board1 R_LSJ r243 lsjb3c
+  133/133 -> CHECK FAIL 84 DRC (2026-12-10). Four looser terms, now the gates' own: link style `straight45` (an
+  axial run + a 45 = two pieces, vialink's via-angle) is refused -- `straight` (default) or `diag45` (one 45
+  segment); every site's stub + link and every option's own via links are walked by vialink.py's own `walk` +
+  `judge_link` (`DEAD opt: vialink KIND REF.PAD`); copper-to-edge (route.edge_min) and hole-to-edge (placement.json)
+  hold on sites, stitches, lines and option adds (`DEAD opt: edge copper|hole via|track|pad`); solve frees exactly
+  the balls the base board shuts under the gate (gen's `base_fail`, exitlane.judge_entry, as route.py check's exit
+  gate does), and `--free` beyond them or `--freeany` prints LEAD. A lead is still a lead: the plan passes
+  `route.py check` on a copy before the count is called closed. PROOF: test_sitesolve.py `gate_rules` (10 fail on
+  the old gen/solve).
 - **`partalts.py` -- every legal site of a small part (any pin count), as a sitesolve option group.**
   `tools/kpy tools/route/partalts.py --board COPY REF BOX OUT.json --rots 0,90,180,270 --sides F,B --path x0,y0,x1,y1
   --end NETS --join NETS [--companion CREF:CPAD@PAD] [--viabars SPEC] [--workers N]`: each pad's net is a moving END

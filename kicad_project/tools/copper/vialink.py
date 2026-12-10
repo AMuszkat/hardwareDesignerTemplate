@@ -38,7 +38,8 @@ link and is judged.  A longer run is a route, judged by the joints and shape rul
 (counted under skipped).  A site declared in
 <board>/routing/vialink_exceptions.json ([{"via": [x, y], "why": ...}]) is
 listed as declared and does not fail.  Importable: audit(b, gap, exc, fields,
-field_refs) -> (sites, stats) (fields: [(ref, box nm)], guide.field_parts); live(sites, diag)."""
+field_refs) -> (sites, stats) (fields: [(ref, box nm)], guide.field_parts); live(sites, diag);
+walk(...) + judge_link(...): the same test on copper not yet on a board (tools/route/sitesolve.py)."""
 import argparse
 import collections
 import json
@@ -155,12 +156,23 @@ def links_of(b, v, lid, segs, pads, routes=None):
     The chain is walked in straight pieces (Piece): collinear segments split at a plain joint are one.
     A run whose pad and via centres lie more than LINK_MAX apart in a straight line is a route, not a
     link: it is left out (appended to `routes` as (pad name, straight mm) when a list is given)."""
-    vp = P(v.GetPosition()); r = v.GetWidth(pcbnew.F_Cu) / 2; out = []
+    vp = P(v.GetPosition()); r = v.GetWidth(pcbnew.F_Cu) / 2
     ss = segs[(v.GetNetCode(), lid)]
     vias_net = [(P(o.GetPosition()), o.GetWidth(pcbnew.F_Cu) / 2) for o in b.GetTracks()
                 if o.Type() == pcbnew.PCB_VIA_T and o.GetNetCode() == v.GetNetCode()]
     net_pads = [(n, p) for n, p in pads[lid] if p.GetNetCode() == v.GetNetCode()]
     geo = [(o, o.m_Uuid.AsString(), P(o.GetStart()), P(o.GetEnd()), o.GetWidth()) for o in ss]
+    return walk(vp, r, geo, vias_net, net_pads, lid, routes)
+
+
+def walk(vp, r, geo, vias_net, net_pads, lid, routes=None):
+    """links_of on given copper, so a planner judges copper not yet on a board with this same walk
+    (sitesolve: a candidate's stub and link, an option's added via and tracks).  vp, r: the via's
+    centre and radius (nm); geo: [(member, uuid, start, end, width)] of its net on layer lid, nm (a
+    member needs .m_Uuid.AsString()); vias_net: [(centre, radius)] of the net's vias, the via's own
+    included; net_pads: [(name, pad)] of its net on lid (a pad needs GetEffectivePolygon(lid) and
+    GetOrientation().AsDegrees())."""
+    out = []
     seen = set()
     for g0 in geo:
         if g0[1] in seen or min(dist(g0[2], vp), dist(g0[3], vp)) > r: continue
