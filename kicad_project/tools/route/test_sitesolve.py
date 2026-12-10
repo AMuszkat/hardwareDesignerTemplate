@@ -256,6 +256,82 @@ def keys_options():
         ok(D is not None and any(c.get("needs") for c in D["cands"]), "a site under an added pad carries its need")
 
 
+# ---------------------------------------------------------------------------------------- rip-aware options
+def brute(D):
+    """the optimum of a candidates file (gen --pairs --nodom) by enumeration: keys met, then option cost."""
+    import itertools
+    OP = {k: v for k, v in D["options"].items() if not v["dead"]}
+    names = sorted(OP)
+    conf = {tuple(sorted(p)) for p in D["conflicts"]}
+    bykey = {}
+    for c in D["cands"]:
+        bykey.setdefault(c.get("key", c["net"]), []).append(c)
+    keys = list(D["nets"])
+
+    def needs_ok(nd, on):
+        return all((any(q in on for q in v) if k == "on" else v not in on) for k, v in nd)
+    best = None
+    for r in range(len(names) + 1):
+        for on in map(set, itertools.combinations(names, r)):
+            if any(sum(1 for k in on if OP[k].get("group") == g) > (1 if m in ("one", "atmost1") else 99)
+                   or (m == "one" and not any(OP[k].get("group") == g for k in on))
+                   for g, m in (D.get("option_groups") or {}).items()):
+                continue
+            if any(not needs_ok(OP[k]["needs"], on) or set(OP[k]["excl"]) & on for k in on):
+                continue
+            cost = round(sum(OP[k]["cost"] for k in on), 6)
+            dropped = {kk for k in on for kk in OP[k]["drop"]}
+            pools = [[None] + [c for c in bykey.get(k, []) if needs_ok(c.get("needs", []), on)] for k in keys]
+            for pick in itertools.product(*pools):
+                ch = [c["id"] for c in pick if c]
+                if any(tuple(sorted((i, j))) in conf for i, j in itertools.combinations(ch, 2)):
+                    continue
+                met = sum(1 for k, c in zip(keys, pick) if c or k in dropped)
+                if best is None or (met, -cost) > (best[0], -best[1]):
+                    best = (met, cost, sorted(on))
+    return best
+
+
+def rip_aware():
+    """an option whose added copper hits only copper another option removes is not dead: it needs that removal."""
+    print("== rip-aware options", flush=True)
+    with tempfile.TemporaryDirectory(prefix="sitesolve_r_") as t:
+        d = Path(t) / "board"
+        d.mkdir()
+        build(d)
+        base = {k: v for k, v in SPEC.items() if k != "pulls"}
+        # SH: a part "shifted" -- a P pad 0.05 from Q's via at (9.4, 10.0) -- that brings S5's key (drop, cost 5);
+        # RQ1 / RQ1b rip that via (cost 1 / 3), RQ2 the other one (cost 2)
+        sh_ = {"cost": 5, "drop": ["S5"],
+               "add": [{"kind": "pad", "net": "P", "layers": ["F.Cu"], "rect": [9.3, 10.25, 9.5, 10.35]}]}
+        rq1 = {"cost": 1, "remove": [{"kind": "via", "at": [9.4, 10.0]}]}
+        rq1b = {"cost": 3, "remove": [{"kind": "via", "at": [9.4, 10.0]}]}
+        rq2 = {"cost": 2, "remove": [{"kind": "via", "at": [10.0, 9.55]}]}
+        for tag, opts, exp in (("norip", {"SH": sh_, "RQ2": rq2}, (2, 2.0, ["RQ2"])),
+                               ("rip", {"SH": sh_, "RQ1": rq1, "RQ1b": rq1b, "RQ2": rq2}, (3, 6.0, ["RQ1", "SH"]))):
+            sp, cf, so = Path(t) / f"spec_{tag}.json", Path(t) / f"c_{tag}.json.gz", Path(t) / f"s_{tag}.json"
+            sp.write_text(json.dumps(dict(base, options=opts)))
+            rc, txt = sh([sys.executable, TOOL, "gen", "--board", d, sp, cf, "--pairs", "--nodom"])
+            if rc:
+                print(txt[-2000:])
+                ok(False, f"{tag}: gen ran (rc {rc})")
+                continue
+            import gzip
+            D = json.load(gzip.open(cf, "rt"))
+            S = D["options"]["SH"]
+            if tag == "norip":
+                ok(bool(S["dead"]) and not S["needs"], f"no rip option: the shift is DEAD (its pad hits Q's via): {S['dead']}")
+            else:
+                ok(not S["dead"] and S["needs"] == [["on", ["RQ1", "RQ1b"]]],
+                   f"with RQ1 / RQ1b: the shift lives and needs one of them: dead {S['dead']} needs {S['needs']}")
+            rc, txt = sh([VPY, TOOL, "solve", cf, so, "--pairs"])
+            R = json.loads(so.read_text()) if not rc and so.exists() else None
+            B = brute(D)
+            got = R and (R["met"], R["option_cost"], sorted(R["options"]))
+            ok(R is not None and R["status"] == "OPTIMAL" and got == B == exp,
+               f"{tag}: solve {got} = brute force {B} = by hand {exp}")
+
+
 # ---------------------------------------------------------------------------------------- encodings
 def encodings():
     """a dense case (six nets, a 4 x 2.5 mm field at 0.05 mm, straight45 links crossing): the vectorised conflicts
@@ -357,6 +433,7 @@ def main():
     a = sys.argv[1:]
     synthetic()
     keys_options()
+    rip_aware()
     encodings()
     if "--board-test" in a:
         board_test(a)

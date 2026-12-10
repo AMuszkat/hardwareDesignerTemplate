@@ -57,8 +57,10 @@ OPTIONS (in the solve, not on the command line): "options": {NAME: {"cost", "gro
   inside that box); ITEM is {"kind": "pad", "net", "layers", "rect"} | {"kind": "seg", "net", "layer",
   "a", "b", "width"} | {"kind": "via", "net", "at", "d"?, "drill"?}.  A site that fails only on removable
   copper NEEDS one of its options on; on added copper, that option off.  An option's added copper that
-  hits fixed copper kills it ("dead"), hits removable copper needs that removal, hits another option's
-  copper excludes it; its tracks and vias shut exit lanes like any site.  "drop" meets a key without a
+  hits fixed copper kills it ("dead"; gen prints what killed each, by net/layer/kind -- the copper a rip
+  option would have to take), hits removable copper needs that removal (a clause: not opt, or one of the
+  options that remove that item -- the dead test is rip-aware and exact; test_sitesolve.py rip_aware),
+  hits another option's copper excludes it; its tracks and vias shut exit lanes like any site.  "drop" meets a key without a
   site.  An end may carry "opt_on" / "opt_off" [names] (it exists only with / without them) and
   "shift" [dx, dy] (a part moved by an option).  Stitches and lines treat an option's copper as fixed.
 
@@ -825,7 +827,8 @@ def gen(a):
             req = (float(PGAP) if PGAP is not None else 0.0) if it[1] == net else OK(net, it[1])
             if it[1] == net and (PGAP is None or not (it[0] == "r" or (it[0] == "c" and not it[6]))):
                 continue
-            out.append((round(d - VR - req, 4), it[:3]))
+            kl = "track" if it[0] == "s" else ("via" if it[0] == "c" and it[6] else "pad")
+            out.append((round(d - VR - req, 4), it[:3] + (kl + ("(rm)" if OPTOF.get(id(it), ("",))[0] == "rm" else ""),)))
         return out
 
     def link_ok(net, pts, hw, layer, extra=0.0, nd=None):
@@ -1009,7 +1012,7 @@ def gen(a):
                             f"{it[0]} {it[1]} {it[2]} gap-req {gap:.4f}" for gap, it in sorted(via_why(n, x, y))[:4]))
                     if (g < 0 or not vok) and (key in WHYK or "all" in WHYK) and (
                             MLe is None or abs(x - ex) + abs(y - ey) <= MLe + 1e-9):
-                        ks = {f"{it[1]}/{it[2] or 'via'}" for gap, it in via_why(n, x, y) if gap < 0}
+                        ks = {f"{it[1]}/{it[2] or 'via'}/{it[3]}" for gap, it in via_why(n, x, y) if gap < 0}
                         if len({k.split("/")[0] for k in ks}) == 1:      # one net alone kills this site
                             kill.update(ks)
                     if g < 0 or not vok:
@@ -1031,7 +1034,7 @@ def gen(a):
                             continue
                         best[(x, y)] = (Ln, pts, nl)
             if kill:
-                msgs.append(f"WHYKEY {key} end {ei}: {len(best)} sites; sites one net alone kills (within max_len): "
+                msgs.append(f"WHYKEY {key} end {ei}: {len(best)} sites; sites one net alone kills (within max_len; net/layer/kind, (rm): an option removes it): "
                     + ", ".join(f"{k} x{v}" for k, v in kill.most_common(8)))
             for (x, y), (Ln, pts, nl) in best.items():
                 lsegs = [(p, q, LW / 2, LLe) for p, q in zip(pts, pts[1:])]
@@ -1145,7 +1148,7 @@ def gen(a):
     ONEG = {k: o.get("group") for k, o in OPTS.items()}
     optout = {}
     for k, o in OPTS.items():
-        nd, dead, excl, bl = set(), [], set(), set()
+        nd, dead, excl, bl, dby = set(), [], set(), set(), collections.Counter()
         for it in OPTIT[k]:
             bb = item_bb(it)
             for jt in FX.q((bb[0] - 0.8, bb[1] - 0.8, bb[2] + 0.8, bb[3] + 0.8)):
@@ -1157,7 +1160,8 @@ def gen(a):
                 e = item_gap(it, jt)
                 if e is None or e - OK(it[1], jt[1]) >= 0:
                     continue
-                if oj is None:
+                if oj is None:                   # copper no option removes: the option can never be on
+                    dby[f"{jt[1]}/{jt[2] or 'via'}/{ {'c': 'via|pad', 's': 'track', 'r': 'pad'}[jt[0]] }"] += 1
                     dead.append(f"{it[1]} {it[0]} on {it[2] or 'all'} vs {jt[1]} {jt[0]} on {jt[2] or 'all'} "
                                 f"gap {e - OK(it[1], jt[1]):.3f}")
                 elif oj[0] == "rm":
@@ -1174,11 +1178,15 @@ def gen(a):
                 die(f"option {k}: drop {kk!r} is not a key")
         optout[k] = dict(cost=float(o.get("cost", 0.0)), group=o.get("group"), removes=OPTRM[k], adds=len(OPTIT[k]),
                          drop=list(o.get("drop", [])), needs=needs_json(nd), excl=sorted(excl), dead=dead[:5],
+                         dead_by=dict(dby.most_common()),
                          blocks=[[b_, list(kk)] for b_, kk in sorted(bl)])
     if OPTS:
         say(f"{len(OPTS)} options: {sum(1 for v in optout.values() if v['dead'])} dead (their copper hits fixed copper), "
             f"{sum(1 for v in optout.values() if v['needs'])} need another, "
             f"{sum(1 for v in optout.values() if v['excl'])} exclude another")
+        for k, v in optout.items():               # what kills each dead option: the copper a rip option would have to take
+            if v["dead"]:
+                say(f"  DEAD {k}: " + ", ".join(f"{q} x{c}" for q, c in list(v["dead_by"].items())[:8]))
 
     # ------------------------------------------------------------ pairwise conflicts: the `conf` step (numpy, .venv)
     items = cands + stitches + lopts
