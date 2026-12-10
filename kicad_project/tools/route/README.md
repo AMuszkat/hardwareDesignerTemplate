@@ -68,6 +68,10 @@ typed, else inside the board folder (`routing/R1.json`).
   option that removes copper carries its re-lay in the same option (`add`: the new segs/vias), one option per
   re-lay variant in a `one` group with the keep-as-is variant; a ripped signal net's ends become keys of the count
   (ends that move with the option). PROOF: lay the result's re-lays on scratch before calling the count closed.
+  TRAP (board1 R_LSJ r242 sitesE/F, 2026-12-10): a part SHIFT as an option moves that part alone; its stage's
+  copper (net-tied polygons, which no option can remove) then kills every shift -- five U100 shifts DEAD for that
+  reason. A shift that carries a stage is its own base board (parts, vias, track ends and polygon vertices
+  translated, then place.py check and a DRC diff against the base), counted as a separate solve.
 - **The shape gate judges a net on a layer only once it has a track there** (`shape.py`: 'a net with no track on this
   layer has only pads'). A plan that gives a net its FIRST track on a layer can be failed for a notch that was there
   before (board1: a ring capacitor's unlinked power via 0.10 mm from its pad, shown when C63's link went in). Fix the
