@@ -2300,6 +2300,10 @@ has moved. `budget.py`'s docstring is the manual; in short:
     one legal escape (via + link) for every other end of the group in its pins' field (`--seq
     @res.json`, the reservation laid first), and run the router's `netgroup --setup` on the count's
     plan before calling the row closed. PROOF: SETUP PASS on the copy with the plan laid.
+    AND AGAIN (rev 241, 2026-12-10): the recount reserved escapes only for the 6 ends that set-up had
+    named; its plan passed `route.py check` and walled 7 MORE (it cut the J1/U100 strip's independent
+    via sites from 21 to 7). Reserve for EVERY end of the group inside the count's fields, assigned
+    jointly (pairwise independent sites), never only for the ends the last set-up named.
   - **A row's plan laid on the real board carries the copper its copy lifted, as `rips` / `ripvias`.**
     A row is routed on a copy with its terms' copper removed; on the real board that copper is still
     there and `apply`'s check reads it as obstacles. TRAP (board1 R4legA, 2026-11-30): apply 1 CHECK
