@@ -4,7 +4,7 @@ once, under the board's own rules and exit-lane gate.  A count, never a plan: it
 
     tools/kpy tools/route/sitesolve.py gen --board COPY SPEC.json OUT.json[.gz]
               [--pull NAME:D ...] [--drop NAME ...] [--line NAME ...] [--gate assign|plan|strict]
-              [--nodom] [--pairs] [--refcheck N|all]
+              [--via-in-pad REGEX] [--nodom] [--pairs] [--refcheck N|all]
     tools/.venv/bin/python tools/route/sitesolve.py solve CANDS.json[.gz] OUT.json
               [--free BALL,..] [--freeany] [--gnd new|old|off] [--gate G] [--need N] [--atmost N]
               [--time S] [--workers N]
@@ -63,6 +63,13 @@ OPTIONS (in the solve, not on the command line): "options": {NAME: {"cost", "gro
   hits another option's copper excludes it; its tracks and vias shut exit lanes like any site.  "drop" meets a key without a
   site.  An end may carry "opt_on" / "opt_off" [names] (it exists only with / without them) and
   "shift" [dx, dy] (a part moved by an option).  Stitches and lines treat an option's copper as fixed.
+  VIA TO PAD, OWN NET (with "pad_gap"): an option's VIA is judged against every pad of its own net too,
+  as a candidate site is -- its copper keeps pad_gap from the pad, or it stands IN the pad of a part
+  "via_in_pad": {"refs": REGEX (default C\\d+: capacitors; --via-in-pad REGEX overrides), "centre_tol":
+  mm (0.005)} allows, centred (its copper wholly inside the pad, or its centre within centre_tol of the
+  pad's); else the option is dead, `DEAD opt: viapad REF.PAD (...)`.  An option's own added pad holds
+  a via only when the add names its "ref" (and "pad").  A same-net track on a pad is its connection.
+  (board1 R_LSJ r242 relay6: a GND via 0.100 from U100.5 and a +1V8 via in L104.2 passed gen.)
 
 SOLVE (CP-SAT, tools/.venv): at most one site a net; no two conflicting items; the EXIT GATE of the
 lanes (exitlane.evaluate's: assign -- every ring-1 ball's straight lane free and every ring-2 ball
@@ -557,6 +564,9 @@ def gen(a):
     BOX = S.get("box") or [REG[0] - 3, REG[1] - 3, REG[2] + 3, REG[3] + 3]
     MARG = float(S.get("margin", 0.0))
     PGAP = S.get("pad_gap")                      # a via's copper to every pad, its own net's included (guide #48 (2))
+    VIP = S.get("via_in_pad") or {}              # which parts' pads may hold an option's via of their own net
+    VIP_REFS = re.compile(opt(a, "--via-in-pad") or VIP.get("refs", r"C\d+"))   # default: capacitors only
+    VIP_TOL = float(VIP.get("centre_tol", 0.005))
     FLAT = S.get("clearance")
     MINCLR = RB.clearance or 0.0
     H2H = RB.hole_to_hole or 0.0
@@ -685,6 +695,7 @@ def gen(a):
         if not got:
             die(f"--drop {k}: no track of {S['drops'][k]['net']} on {S['drops'][k]['layer']} inside its box")
     pads = {}
+    PADREF = {}                                  # id(pad item) -> (ref, pad number): the via-to-pad test of options
     for f in b.GetFootprints():
         for p in f.Pads():
             x, y = M(p.GetPosition().x), M(p.GetPosition().y)
@@ -697,10 +708,11 @@ def gen(a):
             for lid in p.GetLayerSet().CuStack():
                 l = b.GetLayerName(lid)
                 if p.GetShape() == pcbnew.PAD_SHAPE_CIRCLE:
-                    addcirc(n, l, x, y, (r[2] - r[0]) / 2, 0.0, "pad", f.GetReference())
+                    it = addcirc(n, l, x, y, (r[2] - r[0]) / 2, 0.0, "pad", f.GetReference())
                 else:
                     it = ("r", n, l, r)
                     FX.add(tuple(r), tag(it, "pad", [(x, y)], f.GetReference()))
+                PADREF[id(it)] = (f.GetReference(), str(p.GetNumber()))
     for t in S.get("tracks", []):
         for P, Q in zip(t["pts"], t["pts"][1:]):
             addseg(leaf(t["net"]), t["layer"], tuple(P), tuple(Q), t.get("width", LW) / 2)
@@ -713,6 +725,7 @@ def gen(a):
                     FX.add(tuple(A["rect"]), it)
                     OPTOF[id(it)] = ("add", k)
                     OPTIT[k].append(it)
+                    PADREF[id(it)] = (A.get("ref", f"({k})"), str(A.get("pad", "pad")))   # no "ref": no via-in-pad
             elif A["kind"] == "seg":
                 it = addseg(n, A["layer"], tuple(A["a"]), tuple(A["b"]), A.get("width", LW) / 2)
                 OPTOF[id(it)] = ("add", k)
@@ -1145,14 +1158,60 @@ def gen(a):
             return (min(it[3][0], it[4][0]) - it[5], min(it[3][1], it[4][1]) - it[5],
                     max(it[3][0], it[4][0]) + it[5], max(it[3][1], it[4][1]) + it[5])
         return tuple(it[3])
+    def viapad(it, jt):
+        """an option's via (it) against a pad of its OWN net (jt): None when legal -- the via's copper keeps pad_gap
+        from the pad, or the via stands in the pad of a part via_in_pad allows, centred (its copper wholly inside
+        the pad, or its centre within centre_tol of the pad's) -- else why it is not (guide's via-to-pad gap,
+        14_fab's via-in-pad parts).  A same-net TRACK on a pad is its connection and is never judged here."""
+        x, y, r = it[3], it[4], it[5]
+        ref, num = PADREF[id(jt)]
+        if jt[0] == "r":
+            R_ = jt[3]
+            d0 = rect_pt(R_, x, y)
+            inside, cx, cy = d0 <= 1e-9, (R_[0] + R_[2]) / 2, (R_[1] + R_[3]) / 2
+            whole = inside and min(x - r - R_[0], R_[2] - x - r, y - r - R_[1], R_[3] - y - r) >= -1e-6
+            d = d0 - r
+        else:
+            dc = math.hypot(jt[3] - x, jt[4] - y)
+            inside, cx, cy, whole = dc <= jt[5], jt[3], jt[4], dc + r <= jt[5] + 1e-6
+            d = dc - jt[5] - r
+        if not inside:
+            return None if d - float(PGAP) >= -1e-9 else f"viapad {ref}.{num} (gap {d - float(PGAP):.4f})"
+        if not VIP_REFS.fullmatch(ref):
+            return f"viapad {ref}.{num} (in the pad; {ref} may not hold a via, via_in_pad {VIP_REFS.pattern})"
+        off = math.hypot(x - cx, y - cy)
+        if not whole and off > VIP_TOL + 1e-9:
+            return f"viapad {ref}.{num} (in the pad, {off:.3f} off its centre and over its edge)"
+        return None
+
     ONEG = {k: o.get("group") for k, o in OPTS.items()}
     optout = {}
     for k, o in OPTS.items():
         nd, dead, excl, bl, dby = set(), [], set(), set(), collections.Counter()
         for it in OPTIT[k]:
             bb = item_bb(it)
+            vp_seen = set()
             for jt in FX.q((bb[0] - 0.8, bb[1] - 0.8, bb[2] + 0.8, bb[3] + 0.8)):
-                if jt is it or jt[1] == it[1]:
+                if jt is it:
+                    continue
+                if jt[1] == it[1]:                # own net: only an option VIA against a PAD is judged (via-to-pad)
+                    if PGAP is None or it[0] != "c" or not it[6] or id(jt) not in PADREF \
+                            or PADREF[id(jt)] in vp_seen:
+                        continue
+                    w = viapad(it, jt)
+                    if w is None:
+                        continue
+                    vp_seen.add(PADREF[id(jt)])  # a through pad is one item a layer: judged once
+                    oj = OPTOF.get(id(jt))
+                    if oj and oj[0] == "rm" and k in oj[1]:
+                        continue                 # the option takes that pad away itself
+                    if oj is None or (oj[0] == "add" and oj[1] == k):
+                        dby[w] += 1
+                        dead.append(f"{it[1]} via ({it[3]}, {it[4]}): {w}")
+                    elif oj[0] == "rm":
+                        nd.add(("on", oj[1]))    # legal once one of the options that remove that pad is on
+                    elif ONEG.get(k) is None or ONEG.get(oj[1]) != ONEG.get(k):
+                        excl.add(oj[1])
                     continue
                 oj = OPTOF.get(id(jt))
                 if oj and oj[0] == "add" and oj[1] == k:
@@ -1597,7 +1656,7 @@ def solve(a):
 
 
 # ---------------------------------------------------------------------------------------- run / table
-GEN_OPTS = ("--pull", "--drop", "--line", "--gate")
+GEN_OPTS = ("--pull", "--drop", "--line", "--gate", "--via-in-pad")
 
 
 def split_terms(terms):

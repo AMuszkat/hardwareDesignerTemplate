@@ -28,6 +28,10 @@ THE SAME BOARD, KEYS AND OPTIONS (gen + solve direct), by hand:
     group G "one": GA, GB add a Q pad on S2's, S3's link (cost 0), --forbid RQ,DROP -> one of them on,
         the other's key sited
 
+VIA TO PAD, OWN NET (via_pad): an option's via 0.100 from its own net's pad (pad_gap 0.1016) is dead, 0.150
+live; centred in a capacitor's pad live, off centre over its edge dead, in an inductor's pad dead unless
+"via_in_pad" names it; a same-net track onto the pad live.
+
 THE BOARD TEST: board1 NORTHGAP r10c (gen10c.py + solve10c.py, hard-coded) against the same strip as a
 spec (board1_module/tmpWork/SITESOLVE/build_ng_spec.py): the rows of r10c/rows10c.json named below must
 come back with r10c's count and failing nets, and 8 of 8 INFEASIBLE (r10c STATE T6).  The copy must be
@@ -82,7 +86,8 @@ ROWS = [{"label": "base", "gen": [], "solve": []},
         {"label": "need 2", "gen": [], "solve": ["--need", "2"]}]
 
 
-def build(d):
+def build(d, parts=False):
+    """parts: also C1 and L1, one 0.6 mm square pad of S0 each (C1.1 at (8.6, 12.6), L1.1 at (12.8, 12.6))"""
     import pcbnew as pn
     FM = pn.FromMM
     pcb = Path(d) / "synth.kicad_pcb"
@@ -122,6 +127,20 @@ def build(d):
         v.SetLayerPair(F, b.GetLayerID("B.Cu"))
         b.Add(v)
         v.SetNet(nets["Q"])
+    for ref, x in (("C1", 8.6), ("L1", 12.8)) if parts else ():
+        f2 = pn.FOOTPRINT(b)
+        f2.SetReference(ref)
+        f2.SetPosition(pn.VECTOR2I(FM(x), FM(12.6)))
+        b.Add(f2)
+        p = pn.PAD(f2)
+        p.SetNumber("1")
+        p.SetAttribute(pn.PAD_ATTRIB_SMD)
+        p.SetLayerSet(p.SMDMask())
+        p.SetShape(pn.PADSTACK.ALL_LAYERS, rect)
+        p.SetSize(pn.PADSTACK.ALL_LAYERS, pn.VECTOR2I(FM(0.6), FM(0.6)))
+        f2.Add(p)
+        p.SetPosition(pn.VECTOR2I(FM(x), FM(12.6)))
+        p.SetNet(nets["S0"])
     s = pn.PCB_SHAPE(b)
     s.SetShape(pn.SHAPE_T_POLY)
     s.SetFilled(True)
@@ -332,6 +351,48 @@ def rip_aware():
                f"{tag}: solve {got} = brute force {B} = by hand {exp}")
 
 
+# ---------------------------------------------------------------------------------------- via to pad, own net
+def via_pad():
+    """an option's via against the pads of its OWN net (board1 R_LSJ r242 relay6: gen skipped same-net items, so a
+    GND via 0.100 from U100.5 and a +1V8 via inside L104.2 passed).  pad_gap 0.1016; J1.1 (0.15 square at
+    (9.7, 12.0)), C1.1 and L1.1 (0.6 square) all S0.  By hand:
+        GAP10   via (9.7, 11.625): 0.100 from J1.1                 -> dead, viapad J1.1
+        GAP15   via (9.7, 11.575): 0.150 from J1.1                 -> live
+        INCAP   via centred in C1.1                                -> live (a capacitor's pad, the default)
+        OFFCAP  via in C1.1 0.15 east, over its edge by 0.05       -> dead, viapad C1.1
+        ININD   via centred in L1.1                                -> dead, viapad L1.1 (not a via-in-pad part)
+        TRK     an S0 track onto J1.1                              -> live (a connection)
+        via_in_pad refs (C|L)\\d+                                  -> ININD live"""
+    print("== via to pad, own net", flush=True)
+    import gzip
+    with tempfile.TemporaryDirectory(prefix="sitesolve_v_") as t:
+        d = Path(t) / "board"
+        d.mkdir()
+        build(d, parts=True)
+        base = {k: v for k, v in SPEC.items() if k != "pulls"}
+        via = lambda x, y: {"cost": 1, "add": [{"kind": "via", "net": "S0", "at": [x, y]}]}
+        opts = {"GAP10": via(9.7, 11.625), "GAP15": via(9.7, 11.575), "INCAP": via(8.6, 12.6),
+                "OFFCAP": via(8.75, 12.6), "ININD": via(12.8, 12.6),
+                "TRK": {"cost": 1, "add": [{"kind": "seg", "net": "S0", "layer": "F.Cu", "a": [9.7, 12.0],
+                                            "b": [9.7, 11.6], "width": 0.1}]}}
+        exp = {"GAP10": "viapad J1.1", "GAP15": None, "INCAP": None, "OFFCAP": "viapad C1.1",
+               "ININD": "viapad L1.1", "TRK": None}
+        for tag, extra, exp_ in (("def", {}, exp), ("cl", {"via_in_pad": {"refs": r"(C|L)\d+"}}, dict(exp, ININD=None))):
+            sp, cf = Path(t) / f"spec_{tag}.json", Path(t) / f"c_{tag}.json.gz"
+            sp.write_text(json.dumps(dict(base, pad_gap=0.1016, options=opts, **extra)))
+            rc, txt = sh([sys.executable, TOOL, "gen", "--board", d, sp, cf])
+            if rc:
+                print(txt[-2000:])
+                ok(False, f"via_pad {tag}: gen ran (rc {rc})")
+                continue
+            O = json.load(gzip.open(cf, "rt"))["options"]
+            for k, w in exp_.items():
+                got = [q for q in O[k]["dead_by"]]
+                good = (not O[k]["dead"]) if w is None else (bool(O[k]["dead"]) and got and got[0].startswith(w)
+                                                             and f"DEAD {k}: {w}" in txt)
+                ok(good, f"{tag} {k}: {'live' if w is None else 'dead, ' + w} -- dead_by {got}")
+
+
 # ---------------------------------------------------------------------------------------- encodings
 def encodings():
     """a dense case (six nets, a 4 x 2.5 mm field at 0.05 mm, straight45 links crossing): the vectorised conflicts
@@ -434,6 +495,7 @@ def main():
     synthetic()
     keys_options()
     rip_aware()
+    via_pad()
     encodings()
     if "--board-test" in a:
         board_test(a)

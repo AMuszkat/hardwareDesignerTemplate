@@ -72,6 +72,13 @@ typed, else inside the board folder (`routing/R1.json`).
   copper (net-tied polygons, which no option can remove) then kills every shift -- five U100 shifts DEAD for that
   reason. A shift that carries a stage is its own base board (parts, vias, track ends and polygon vertices
   translated, then place.py check and a DRC diff against the base), counted as a separate solve.
+  TRAP (board1 R_LSJ r242 relay6, 2026-12-10): gen held an OPTION's via to `pad_gap` only against OTHER nets'
+  pads (its dead test skipped same-net items), while candidate sites were held to it against their own net's
+  too -- a GND via 0.100 from U100.5 (gap 0.1016) and a +1V8 via inside inductor pad L104.2 (14_fab: only a
+  capacitor's or a module's pad may hold one) passed. Now an option via keeps `pad_gap` from every pad of its
+  own net, or stands centred in a pad of a part the spec's `"via_in_pad": {"refs": REGEX}` allows (default
+  `C\d+`; add the board's modules), else `DEAD opt: viapad REF.PAD (...)`; a same-net track on a pad stays
+  legal. PROOF: test_sitesolve.py `via_pad` (fails 6 on the old gen).
 - **`partalts.py` -- every legal site of a small part (any pin count), as a sitesolve option group.**
   `tools/kpy tools/route/partalts.py --board COPY REF BOX OUT.json --rots 0,90,180,270 --sides F,B --path x0,y0,x1,y1
   --end NETS --join NETS [--companion CREF:CPAD@PAD] [--viabars SPEC] [--workers N]`: each pad's net is a moving END
