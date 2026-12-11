@@ -103,8 +103,10 @@ ROWS = [{"label": "base", "gen": [], "solve": []},
         {"label": "need 2", "gen": [], "solve": ["--need", "2"]}]
 
 
-def build(d, parts=False):
-    """parts: also C1 and L1, one 0.6 mm square pad of S0 each (C1.1 at (8.6, 12.6), L1.1 at (12.8, 12.6))"""
+def build(d, parts=False, poly=False):
+    """parts: also C1 and L1, one 0.6 mm square pad of S0 each (C1.1 at (8.6, 12.6), L1.1 at (12.8, 12.6));
+    poly: also a net-tied polygon of Q on B.Cu over x 2-19, y 1-6.5 (no vertex near the box) and a through
+    via of S0 at (8.6, 11.6)"""
     import pcbnew as pn
     FM = pn.FromMM
     pcb = Path(d) / "synth.kicad_pcb"
@@ -166,6 +168,22 @@ def build(d, parts=False):
     s.SetPolyPoints([pn.VECTOR2I(FM(x), FM(y)) for x, y in ((11.0, 9.0), (13.0, 9.0), (13.0, 11.0), (11.0, 11.0))])
     b.Add(s)
     s.SetNetCode(nets["P"].GetNetCode())
+    if poly:
+        q = pn.PCB_SHAPE(b)
+        q.SetShape(pn.SHAPE_T_POLY)
+        q.SetFilled(True)
+        q.SetWidth(0)
+        q.SetLayer(b.GetLayerID("B.Cu"))
+        q.SetPolyPoints([pn.VECTOR2I(FM(x), FM(y)) for x, y in ((2.0, 1.0), (19.0, 1.0), (19.0, 6.5), (2.0, 6.5))])
+        b.Add(q)
+        q.SetNetCode(nets["Q"].GetNetCode())
+        v = pn.PCB_VIA(b)
+        v.SetPosition(pn.VECTOR2I(FM(8.6), FM(11.6)))
+        v.SetWidth(FM(0.4))
+        v.SetDrill(FM(0.2))
+        v.SetLayerPair(F, b.GetLayerID("B.Cu"))
+        b.Add(v)
+        v.SetNet(nets["S0"])
     pn.SaveBoard(str(pcb), b)
     # the project file, written after the board (rules and the one class the count reads)
     (Path(d) / "synth.kicad_pro").write_text(json.dumps({
@@ -542,6 +560,115 @@ def exceptions():
            f"pad_gap still judged on an exception site -- {D and [c['via'] for c in D['cands']]}")
 
 
+# ---------------------------------------------------------------------------------------- polygons, every layer
+def polygons():
+    """a through via or an added pad or track against the net-tied polygons of every layer it is on, and a link
+    of an option onto a FIXED via of its net judged by vialink (board1 R_LSJ r244 B1k: option C63_50's GND via
+    stood in a +5V_IN F.Cu polygon, its VDD_SOC 45 ended 0.19 off a join via; both passed gen, both failed
+    route.py check).  By hand (poly board: a Q polygon on B.Cu over y 1-6.5 with no vertex near the box):
+        key E   via (10.0, 5.6) inside the B.Cu polygon, F.Cu link      -> no site
+        key E2  via (10.0, 7.5), 0.8 clear of the polygon              -> one site
+        VPF  via in P's F.Cu polygon, 1.0 from its edges               -> dead, polygon P F.Cu
+        VQB  via in Q's B.Cu polygon                                   -> dead, polygon Q B.Cu
+        PADB a B.Cu pad in it -> dead; PADF the same on F.Cu -> live
+        SEGF an F.Cu track inside P's polygon -> dead; SEGB on B.Cu -> live
+        VOK  a via clear of both                                       -> live
+        JOFF C1.1 -> 0.1 off the fixed S0 via (8.6, 11.6)'s centre    -> dead, vialink
+        JOK  C1.1 -> the via's centre                                  -> live"""
+    print("== polygons on every layer; option links onto fixed vias", flush=True)
+    with tempfile.TemporaryDirectory(prefix="sitesolve_p_") as t:
+        d = Path(t) / "board"
+        d.mkdir()
+        build(d, parts=True, poly=True)
+        base = {k: v for k, v in SPEC.items() if k != "pulls"}
+        base["box"] = [8.0, 4.0, 14.0, 13.0]
+        via = lambda x, y: {"cost": 1, "add": [{"kind": "via", "net": "S0", "at": [x, y]}]}
+        seg = lambda L, a, b: {"cost": 1, "add": [{"kind": "seg", "net": "S0", "layer": L, "a": a, "b": b, "width": 0.1}]}
+        pad = lambda L: {"cost": 1, "add": [{"kind": "pad", "net": "S0", "layers": [L], "rect": [12.8, 3.8, 13.2, 4.2]}]}
+        opts = {"VPF": via(12.0, 10.0), "VQB": via(13.0, 4.0), "PADB": pad("B.Cu"), "PADF": pad("F.Cu"),
+                "SEGF": seg("F.Cu", [11.8, 10.0], [12.2, 10.0]), "SEGB": seg("B.Cu", [11.8, 10.0], [12.2, 10.0]),
+                "VOK": via(13.5, 7.5), "JOFF": seg("F.Cu", [8.6, 12.6], [8.7, 11.6]),
+                "JOK": seg("F.Cu", [8.6, 12.6], [8.6, 11.6])}
+        exp = {"VPF": "polygon P F.Cu", "VQB": "polygon Q B.Cu", "PADB": "polygon Q B.Cu", "PADF": None,
+               "SEGF": "polygon P F.Cu", "SEGB": None, "VOK": None, "JOFF": "vialink", "JOK": None}
+        nets = {"E": {"net": "S0", "ends": [{"pts": [[10.0, 5.0]]}], "region": [10.0, 5.6, 10.0, 5.6]},
+                "E2": {"net": "S0", "ends": [{"pts": [[10.0, 7.0]]}], "region": [10.0, 7.5, 10.0, 7.5]}}
+        sp, cf = Path(t) / "spec.json", Path(t) / "c.json.gz"
+        sp.write_text(json.dumps(dict(base, nets=nets, options=opts)))
+        rc, txt = sh([sys.executable, TOOL, "gen", "--board", d, sp, cf])
+        if rc:
+            print(txt[-2000:])
+            ok(False, f"polygons: gen ran (rc {rc})")
+            return
+        D = json.load(gzip.open(cf, "rt"))
+        ks = sorted(c["key"] for c in D["cands"])
+        ok(ks == ["E2"], f"key E's via in the B.Cu polygon (no vertex near the box): no site; E2 one -- {ks}")
+        for k, w in exp.items():
+            got = list(D["options"][k].get("dead_by", {}))
+            good = (not D["options"][k]["dead"]) if w is None else (bool(got) and got[0].startswith(w)
+                                                                    and f"DEAD {k}: {w}" in txt)
+            ok(good, f"option {k}: {'live' if w is None else 'dead, ' + w} -- dead_by {got}")
+
+
+# ---------------------------------------------------------------------------------------- the alt via
+def via_alt():
+    """a costed alternative via size for some keys (board1 R_LSJ r244 B1k: one global 0.35 via gave 20 keys off
+    the strip a size only the strip was granted).  S1's standard site (0.4) is 0.45 c-c from Q's via (dead); at
+    0.28/0.15 it clears (margin 0.01).  By hand:
+        no via_alt                          -> 1 of 6 (S2 | S3)
+        via_alt keys S1, S3, cost 1         -> 2: S1 at the alt size, S3 at the standard; via_alt lists S1 only;
+                                               a LEAD; alt sites only for S1 and S3
+        via_alt region the point (10, 10)   -> 2, the alt only at S1's via
+        via_alt keys S0                     -> S0 dead at the alt size too: no alt site, 1 of 6 (S1 uncovered)
+    and conf on a hand-made file: a standard site whose alt twin conflicts with less is kept (an alt site
+    never dominates a standard one), the alt site keeps its own via size in the conflicts (refcheck all)."""
+    print("== via_alt: a costed per-key via size", flush=True)
+    with tempfile.TemporaryDirectory(prefix="sitesolve_a_") as t:
+        d = Path(t) / "board"
+        d.mkdir()
+        build(d)
+        base = {k: v for k, v in SPEC.items() if k != "pulls"}
+        A = {"size": 0.28, "drill": 0.15, "cost": 1}
+        D, R = gen_solve(d, t, base, "none")
+        ok(R is not None and R["sited"] == 1 and not R.get("via_alt"), f"no via_alt: 1 of 6 -- {R and R['sited']}")
+        D, R = gen_solve(d, t, dict(base, via_alt=dict(A, keys=["S1", "S3"])), "keys")
+        ak = sorted({c["key"] for c in (D or {}).get("cands", []) if c.get("alt") is not None})
+        ok(ak == ["S1", "S3"] and all(c.get("vr") == 0.14 and c.get("vd") == 0.15 for c in D["cands"] if c.get("alt") is not None),
+           f"via_alt keys S1, S3: alt sites (r 0.14, drill 0.15) for S1 and S3 only -- {ak}")
+        va = (R or {}).get("via_alt") or []
+        ok(R is not None and R["sited"] == 2 and sorted(R["nets"]) == ["S1", "S3"] and [v["key"] for v in va] == ["S1"]
+           and va[0]["via"] == [10.0, 10.0] and va[0]["size"] == [0.28, 0.15]
+           and any("alt via" in l_ for l_ in R.get("lead", [])),
+           f"solve: S1 at the alt size, S3 standard, via_alt lists S1, a LEAD -- {R and (R['sited'], va, R.get('lead'))}")
+        D, R = gen_solve(d, t, dict(base, via_alt=dict(A, region=[9.95, 9.95, 10.05, 10.05])), "region")
+        ak = sorted({c["key"] for c in (D or {}).get("cands", []) if c.get("alt") is not None})
+        ok(ak == ["S1"] and R is not None and R["sited"] == 2, f"via_alt region (10, 10): alt only for S1, 2 sited -- {ak}")
+        D, R = gen_solve(d, t, dict(base, via_alt=dict(A, keys=["S0"])), "s0")
+        ak = sorted({c["key"] for c in (D or {}).get("cands", []) if c.get("alt") is not None})
+        ok(ak == [] and R is not None and R["sited"] == 1, f"via_alt keys S0 (dead at the alt size too): none, 1 sited -- {ak}")
+        # conf: K's standard site 0 and its alt twin 1 at one point; M's site 2 0.45 east (standard)
+        cd = lambda i, k, n, x, **kw: dict(id=i, net=n, key=k, end=0, ex=x, via=[x, 0.0], link=[[x, 1.0], [x, 0.0]],
+                                           len=1.0, segs=[], blocks=[], gnd=9.0, **kw)
+        H = dict(nets=["K", "M"], cands=[cd(0, "K", "a", 0.0), cd(1, "K", "a", 0.0, alt=0, vr=0.14, vd=0.15),
+                                         cd(2, "M", "b", 0.45)],
+                 stitches=[], lines=[], conflicts=[], options={}, gate="assign", gr=None, balls={}, preblocked=[],
+                 pairing=dict(nets=["a", "b"], ok=[[0.1, 0.1], [0.1, 0.1]], vsep=[[0.5, 0.5], [0.5, 0.5]], vr=0.2,
+                              vd=0.2, h2h=0.25, clr=[[0.1, 0.1], [0.1, 0.1]], dom_window=120, dom_reach=0.11))
+        cf = Path(t) / "hand.json"
+        cf.write_text(json.dumps(H))
+        rc, txt = sh([VPY, TOOL, "conf", cf, "--nodom", "--pairs", "--refcheck", "all"])
+        H2 = json.loads(cf.read_text()) if not rc else {}
+        cs = sorted(tuple(sorted(p)) for p in H2.get("conflicts", []))
+        ok(not rc and cs == [(0, 2)] and "REFCHECK PASS" in txt,
+           f"conf --nodom: standard 0 conflicts with M (0.45 < 0.5), its alt twin 1 does not (0.44, 0.425); refcheck "
+           f"-- rc {rc} conflicts {cs}")
+        cf.write_text(json.dumps(H))
+        rc, txt = sh([VPY, TOOL, "conf", cf])
+        H2 = json.loads(cf.read_text()) if not rc else {}
+        ok(not rc and H2.get("dead") == [], f"conf: the standard site is kept though its alt twin conflicts with "
+           f"less (an alt site never dominates a standard one) -- rc {rc} dead {H2.get('dead')}")
+
+
 # ---------------------------------------------------------------------------------------- encodings
 def encodings():
     """a dense case (six nets, a 4 x 3.75 mm field at 0.025 mm, diag45 links crossing): the vectorised conflicts
@@ -647,6 +774,8 @@ def main():
     via_pad()
     gate_rules()
     exceptions()
+    polygons()
+    via_alt()
     encodings()
     if "--board-test" in a:
         board_test(a)

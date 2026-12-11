@@ -18,7 +18,11 @@ Checks:
   3. what each alternative says holds: R1's SIG pad is an end, its VCC pad a join; U2's A an end, its GND
      a join, a companion C2 with its pad 1 on the axis of U2's pad 2 and a link between them; no pad of an
      alternative within the clearance of the X track; some positions are refused by each of the
-     courtyard, the pad copper and the joins (the tests bite).
+     courtyard, the pad copper and the joins (the tests bite);
+  4. the polygon board (build poly): X polygons on In2.Cu (over the VCC trunk's via reach) and on F.Cu (a
+     corner of R1's box), a VCC via R1's pad rays meet off its centre -- new vias in the In2.Cu polygon
+     and pads on the F.Cu one are refused and counted ("polygon X In2.Cu", "polygon X F.Cu"), none
+     remains within the clearance, and every straight join onto a via ends at the via's centre.
 The last line is `TEST_PARTALTS PASS|FAIL: n failure(s)`; exit 0 pass, 1 fail.
 """
 import json
@@ -40,7 +44,7 @@ def ok(cond, what):
         FAILS.append(what)
 
 
-def build(d):
+def build(d, poly=False):
     import pcbnew as pn
     FM = pn.FromMM
     V = lambda x, y: pn.VECTOR2I(FM(x), FM(y))
@@ -115,6 +119,25 @@ def build(d):
     v.SetLayerPair(F, Bc)
     b.Add(v)
     v.SetNetCode(b.FindNet("GND").GetNetCode())
+    if poly:                                   # the polygon board: fixed copper partalts must keep off
+        def pol(L, pts, net):
+            q = pn.PCB_SHAPE(b)
+            q.SetShape(pn.SHAPE_T_POLY)
+            q.SetFilled(True)
+            q.SetWidth(0)
+            q.SetLayer(L)
+            q.SetPolyPoints([V(x, y) for x, y in pts])
+            b.Add(q)
+            q.SetNetCode(b.FindNet(net).GetNetCode())
+        pol(pn.In2_Cu, ((11.0, 5.5), (14.5, 5.5), (14.5, 12.5), (11.0, 12.5)), "X")   # over the VCC trunk's reach
+        pol(F, ((6.0, 10.4), (7.6, 10.4), (7.6, 12.5), (6.0, 12.5)), "X")             # a corner of R1's box
+        w = pn.PCB_VIA(b)                       # a VCC via R1's VCC pad ray meets off its centre (y 11.4, 11.6)
+        w.SetPosition(V(9.6, 11.5))
+        w.SetWidth(FM(0.4))
+        w.SetDrill(FM(0.2))
+        w.SetLayerPair(F, Bc)
+        b.Add(w)
+        w.SetNetCode(b.FindNet("VCC").GetNetCode())
     z = pn.ZONE(b)
     z.SetLayer(I1)
     z.SetNetCode(nets["VCC"].GetNetCode())
@@ -145,6 +168,46 @@ def run(d, out, ref, box, *rest):
 def same(a, b):
     return a is not None and b is not None and a["alts"] == b["alts"] and a["total"] == b["total"] \
         and a["rejected"] == b["rejected"] and a["via_rejected"] == b["via_rejected"]
+
+
+def in_box(x, y, bx, m):
+    return bx[0] - m < x < bx[2] + m and bx[1] - m < y < bx[3] + m
+
+
+def polygons(d):
+    """4. the polygon board: X polygons on In2.Cu and F.Cu, a VCC via off R1's pad rays"""
+    print("== polygons: fixed copper of another net on every layer; joins onto a via end at its centre")
+    dp = Path(d) / "poly"
+    dp.mkdir(exist_ok=True)
+    r = subprocess.run([str(KPY), __file__, "--build-poly", str(dp)], capture_output=True, text=True)
+    if r.returncode:
+        ok(False, "the polygon board builds: " + (r.stdout + r.stderr)[-800:])
+        return
+    R = ["R1", "6.0,6.0,14.0,12.0", "--step", "0.2", "--end", "SIG", "--join", "VCC", "--no-lanes"]
+    ser = run(dp, "R1p_ser.json", *R, "--workers", "1")
+    par = run(dp, "R1p_par.json", *R, "--workers", "4")
+    bru = run(dp, "R1p_bru.json", *R, "--workers", "4", "--brute")
+    ok(ser is not None and ser["total"] > 0, f"R1 on the polygon board: positions found ({ser and ser['total']})")
+    ok(same(ser, par) and same(ser, bru), "R1 on the polygon board: parallel = serial = brute force")
+    if not ser:
+        return
+    vr, rj = ser["via_rejected"], ser["rejected"]
+    ok(vr.get("polygon X In2.Cu", 0) > 0, f"new vias in the In2.Cu X polygon refused, counted ({vr})")
+    ok(rj.get("polygon X F.Cu", 0) > 0, f"positions with a pad on the F.Cu X polygon refused, counted ({rj})")
+    m = 0.2 + 0.1 - 1e-6                        # via radius + clearance
+    badv = [j["via"] for a in ser["alts"] for j in a["joins"] if j["via"] and in_box(*j["via"], (11.0, 5.5, 14.5, 12.5), m)]
+    ok(not badv, f"no alternative's new via within the clearance of the In2.Cu polygon ({badv[:3]})")
+    badp = [a["at"] for a in ser["alts"] for p in a["pads"] if a["side"] == "F"
+            and p["rect"][2] > 6.0 - 0.1 and p["rect"][0] < 7.6 + 0.1 and p["rect"][3] > 10.4 - 0.1]
+    ok(not badp, f"no F.Cu pad within the clearance of the F.Cu polygon ({badp[:3]})")
+    badl = [(a["at"], s_) for a in ser["alts"] for j in a["joins"] for s_ in j["segs"] if s_[3] == "F.Cu"
+            and s_[0][1] > 10.4 - 0.15 and min(s_[0][0], s_[1][0]) < 7.6 + 0.15 and max(s_[0][0], s_[1][0]) > 6.0 - 0.15
+            and max(s_[0][1], s_[1][1]) > 10.4 - 0.15]
+    ok(not badl, f"no F.Cu link within the clearance of the F.Cu polygon ({badl[:3]})")
+    jv = [(j, a["at"]) for a in ser["alts"] for j in a["joins"] if j["what"].startswith("join via (")]
+    off = [(at, j["segs"][-1][1]) for j, at in jv if math.dist(j["segs"][-1][1], (9.6, 11.5)) > 1e-3
+           and math.dist(j["segs"][-1][1], (8.0, 18.0)) > 1e-3]
+    ok(jv and not off, f"every straight join onto a via ends at its centre ({len(jv)} joins; off: {off[:3]})")
 
 
 def main():
@@ -196,12 +259,16 @@ def main():
                         good = False
                         break
                 ok(good, "U2+C2: every alternative: A an end, GND joined, C2 on pad 2's axis with its link")
+        polygons(d)
     n = len(FAILS)
     print(f"TEST_PARTALTS {'PASS' if not n else 'FAIL'}: {n} failure(s)")
     return 1 if n else 0
 
 
 if __name__ == "__main__":
+    if "--build-poly" in sys.argv:
+        build(sys.argv[sys.argv.index("--build-poly") + 1], poly=True)
+        sys.exit(0)
     if "--build" in sys.argv:
         build(sys.argv[sys.argv.index("--build") + 1])
         sys.exit(0)

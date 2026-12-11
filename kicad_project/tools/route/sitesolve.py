@@ -43,8 +43,10 @@ GEN (pcbnew, tools/kpy) lists, for every net of the spec:
     gnd.reach that have no gnd.net via within reach already;
   * every PAIRWISE CONFLICT among the new items (vias c-c, via to track, track to track on a layer).
 Fixed copper (read in "box" + 0.6 mm): tracks (arcs as two chords), vias (every layer), pads (circle or
-bounding box, per copper layer), net-tied copper polygons (outline + inside), the spec's "tracks"
-(copper planned but not on the board).  Pours are not obstacles (they refill).
+bounding box, per copper layer), net-tied copper polygons (every outline less its holes, loaded when its
+BOX meets the box, a key's region or end, or an option's adds, + 1 mm), the spec's "tracks" (copper
+planned but not on the board).  Pours are not obstacles (they refill) -- unless "zones_fixed": "REGEX"
+names their nets: then those zones' fills are fixed copper like a polygon.
 CLEARANCE: "clearance" in the spec is a flat number (a model term, as an older count used); absent, the
 larger of the two nets' class clearances and Board Setup's minimum clearance -- RBoard's classes, as
 route.py reads them.  Every gap is tested at clearance + "margin".  Two new vias stand at least
@@ -57,6 +59,16 @@ holds) and hole-to-edge (placement.json "hole_to_edge", as place.py reads it); "
 "hole": mm} in the spec overrides either.  A site that fails is dropped, an option dead
 (`DEAD opt: edge copper|hole via|track|pad`).
 Via size: "via" [dia, drill], else the first net's class via.  Link width: "link.width", else the class's.
+ALT VIA SIZES: "via_alt": {"size": D, "drill": H, "cost": C, "keys": [KEY, ..], "region": [x0, y0, x1, y1],
+  "only_dead": false} (or a list of them; neither "keys" nor "region" = every key; "region" holds the via's
+  centre) -- a covered key may also site its via at D/H, every rule held at that size (pad gap, hole
+  clearance, hole-to-hole, edge, lanes, vialink, each pairwise conflict at each via's own size: r1 + r2 +
+  clearance, (h1 + h2)/2 + hole-to-hole); "only_dead": the alt size only at grid points where the spec's
+  via fails.  Solve charges C a use on the options' scale (keys met first, then options + alt vias +
+  freed balls by cost), lists each chosen under "via_alt" (key, net, via, size [D, H], alt index, cost),
+  marks its nets entry "via_size", and prints "LEAD: N alt via(s)": a size the board's rules must allow
+  (14_fab.md, the net class) before it is laid.  Dominance never drops a standard-via site for an alt one
+  (board1 R_LSJ r244 B1k: 20 vias the count had placed at 0.35 off the strip, the spec's via 0.4).
 WHAT-IF TERMS (each named in the spec, chosen on the command line, so a table row is a set of terms):
   --pull NAME:D   "pulls": {NAME: {"net", "layer", "verts": [x0, y0, x1, y1], "dir": [dx, dy]}} -- that
                   net-tied polygon's vertices inside verts moved D mm along dir; the polygon's narrowest
@@ -90,6 +102,12 @@ OPTIONS (in the solve, not on the command line): "options": {NAME: {"cost", "gro
   net (on F/B), to the net's pads the option does not take away and the pads it adds, and judged by
   vialink.py's own test as a site's link is; a link that fails kills the option,
   `DEAD opt: vialink KIND REF.PAD` (board1 R_LSJ r243: re-lays that passed gen failed route.py check).
+  An option's tracks that touch a FIXED via of their net (a join onto the board's via) are walked and
+  judged the same way at that via: a link ending off its centre is dead too.
+  POLYGONS ON EVERY LAYER: an option's via inside a polygon of another net on ANY copper layer, its pad
+  or track inside one on its own layer, or any of them nearer a polygon's edge (or a hole's) than the
+  clearance: `DEAD opt: polygon NET LAYER` (board1 R_LSJ r244 B1k: C63_50's GND via stood inside a
+  +5V_IN F.Cu polygon and passed).
 
 SOLVE (CP-SAT, tools/.venv): at most one site a net; no two conflicting items; the EXIT GATE of the
 lanes (exitlane.evaluate's: assign -- every ring-1 ball's straight lane free and every ring-2 ball
@@ -233,6 +251,11 @@ def in_poly(x, y, pts):
     return c
 
 
+def in_polyh(x, y, pts, holes=()):
+    """inside the outline and in none of its holes"""
+    return in_poly(x, y, pts) and not any(in_poly(x, y, h) for h in holes)
+
+
 def runs_across(pts, c, vertical):
     """The polygon's spans on the line x = c (vertical) or y = c."""
     out = []
@@ -270,6 +293,7 @@ class Idx:
 
 # ---------------------------------------------------------------------------------------- parallel, vectorised
 def item_bb(it, VR):
+    VR = it.get("vr", VR)                  # an alt via size: its own radius
     pts = [tuple(it["via"])] if "via" in it else []
     for q in it["segs"]:
         pts += [tuple(q[0]), tuple(q[1])]
@@ -278,7 +302,9 @@ def item_bb(it, VR):
 
 
 def conflict_ref(p, q, OK, vsep, VR):
-    """two items exclude each other (the scalar reference; Conf.conflict is it vectorised, --refcheck compares)"""
+    """two items exclude each other (the scalar reference; Conf.conflict is it vectorised, --refcheck compares).
+    vsep(p, q): the two vias' least centre distance (each item's own size); VR: the spec's via radius, an
+    item's "vr" (an alt via size) in its place."""
     same = p["net"] == q["net"]
     if same and (("line" in p and "line" in q and p["line"] == q["line"])
                  or ("end" in p and "end" in q and p.get("key", p["net"]) == q.get("key", q["net"]))):
@@ -289,14 +315,14 @@ def conflict_ref(p, q, OK, vsep, VR):
     k = OK(p["net"], q["net"])
     if max(a1[0] - a2[2], a2[0] - a1[2], a1[1] - a2[3], a2[1] - a1[3]) > k + 0.01:
         return False
-    if "via" in p and "via" in q and math.hypot(p["via"][0] - q["via"][0], p["via"][1] - q["via"][1]) < vsep(p["net"], q["net"]):
+    if "via" in p and "via" in q and math.hypot(p["via"][0] - q["via"][0], p["via"][1] - q["via"][1]) < vsep(p, q):
         return True
     if same:
         return False
     for u, v in ((p, q), (q, p)):
         if "via" in u:
             for A, B, hw, _l in v["segs"]:
-                if psd(u["via"][0], u["via"][1], A, B) - VR - hw < k:
+                if psd(u["via"][0], u["via"][1], A, B) - u.get("vr", VR) - hw < k:
                     return True
     for A, B, h1, l1 in p["segs"]:
         for C, Dd, h2, l2 in q["segs"]:
@@ -366,10 +392,16 @@ class Conf:
     two vias of one net on one point never; bounding boxes further apart than k + 0.01 never; vias closer
     than vsep always; else one net never; else via-to-segment or segment-to-segment (same layer) under k."""
 
-    def __init__(s, items, OKM, VSM, netix, VR, cell=0.5):
+    def __init__(s, items, OKM, VSM, netix, VR, cell=0.5, CLRM=None, VD=None, H2H=None):
         import numpy as np
         N = len(items)
         s.N, s.VR = N, VR
+        s.VRA = np.array([it.get("vr", VR) for it in items], float)     # each item's via radius (alt sizes)
+        s.VDA = np.array([it.get("vd", VD if VD is not None else 0.0) for it in items], float)
+        s.ALT = any("vr" in it for it in items)
+        if s.ALT and (CLRM is None or VD is None or H2H is None):
+            raise SystemExit("sitesolve conf: alt via sizes need the pairing's clr, vd and h2h (gen 2026-12-11 on)")
+        s.CLRM, s.H2H = (np.asarray(CLRM, float) if CLRM is not None else None), H2H
         S = max([len(it["segs"]) for it in items] + [1])
         s.VX = np.full(N, np.nan)
         s.VY = np.full(N, np.nan)
@@ -434,7 +466,11 @@ class Conf:
             bothv = s.HV[J]
             dvv = np.hypot(s.VX[a] - s.VX[J], s.VY[a] - s.VY[J])
             keep &= ~(same & bothv & (dvv < 1e-6))
-            res |= bothv & (dvv < s.VSM[na, nj])
+            if s.ALT:                            # each via at its own size: max(r + r + clr, (d + d) / 2 + h2h)
+                sep = np.maximum(s.VRA[a] + s.VRA[J] + s.CLRM[na, nj], (s.VDA[a] + s.VDA[J]) / 2 + s.H2H)
+            else:
+                sep = s.VSM[na, nj]
+            res |= bothv & (dvv < sep)
         other = keep & ~same & ~res
         if other.any():
             I = J[other]
@@ -443,14 +479,14 @@ class Conf:
             if hv:
                 for j in range(s.AX.shape[1]):
                     with np.errstate(invalid="ignore"):
-                        r2 |= _v_psd(s.VX[a], s.VY[a], s.AX[I, j], s.AY[I, j], s.BX[I, j], s.BY[I, j]) - s.VR - s.H[I, j] < ko
+                        r2 |= _v_psd(s.VX[a], s.VY[a], s.AX[I, j], s.AY[I, j], s.BX[I, j], s.BY[I, j]) - s.VRA[a] - s.H[I, j] < ko
             hvI = s.HV[I]
             for ja in range(s.AX.shape[1]):
                 if s.L[a, ja] < 0:
                     continue
                 ax, ay, bx, by, ha, la = s.AX[a, ja], s.AY[a, ja], s.BX[a, ja], s.BY[a, ja], s.H[a, ja], s.L[a, ja]
                 with np.errstate(invalid="ignore"):
-                    r2 |= hvI & (_v_psd(s.VX[I], s.VY[I], ax, ay, bx, by) - s.VR - ha < ko)
+                    r2 |= hvI & (_v_psd(s.VX[I], s.VY[I], ax, ay, bx, by) - s.VRA[I] - ha < ko)
                 for j in range(s.AX.shape[1]):
                     lm = s.L[I, j] == la
                     if not lm.any():
@@ -472,7 +508,8 @@ def _nbrs(a, fwd):
 def _dom_chunk(rng):
     """dominated cands in ids [lo, hi): b is dropped when a same-key a within the window has every conflict of
     b's or fewer (N(a) <= N(b)), every lane b shuts or fewer, every need b has or fewer, no longer a link, no
-    45 and no via-link exception where b has none, and (GND on) needs no stitch where b needs one -- ties broken by the lower id."""
+    45, no via-link exception and no alt via size where b has none, and (GND on) needs no stitch where b needs one --
+    ties broken by the lower id."""
     import numpy as np
     lo, hi = rng
     C, info, W, R2 = _W["conf"], _W["info"], _W["win"], _W["domr"] ** 2
@@ -481,7 +518,8 @@ def _dom_chunk(rng):
 
     def ge(p, q):                                   # p at least as good as q
         ip, iq = info[p], info[q]
-        if ip[0] > iq[0] + 1e-12 or ip[1] > iq[1] or ip[5] > iq[5] or not ip[2] <= iq[2] or not ip[3] <= iq[3]:
+        if ip[0] > iq[0] + 1e-12 or ip[1] > iq[1] or ip[5] > iq[5] or ip[6] > iq[6] or not ip[2] <= iq[2] \
+                or not ip[3] <= iq[3]:                                       # an alt via never drops a standard one
             return False
         if ip[4] is not None and (iq[4] is None or not ip[4] >= iq[4]):    # GND: p's stitches cover q's
             return False
@@ -647,6 +685,29 @@ def gen(a):
     def vsep(n, m):
         return max(2 * VR + clr(n, m), VD + H2H)
 
+    # the alternative via sizes: a covered key may site its via at one, paying its cost a use (a LEAD)
+    VALT = S.get("via_alt") or []
+    VALT = [VALT] if isinstance(VALT, dict) else list(VALT)
+    for i_, va in enumerate(VALT):
+        if not isinstance(va, dict) or "size" not in va or "drill" not in va or "cost" not in va:
+            die(f"via_alt[{i_}]: {{\"size\": D, \"drill\": H, \"cost\": C[, \"keys\": [..]][, \"region\": "
+                f"[x0, y0, x1, y1]][, \"only_dead\": true]}} -- got {va!r}")
+        for k_ in va.get("keys") or []:
+            if k_ not in (S.get("nets") or {}):
+                die(f"via_alt[{i_}]: key {k_!r} is not a key of the spec")
+
+    def alts_at(key, x, y):
+        """[(index, radius, drill, cost, only_dead)] of the alt sizes that cover this key's via at (x, y)"""
+        out = []
+        for i_, va in enumerate(VALT):
+            if va.get("keys") is not None and key not in va["keys"]:
+                continue
+            rg = va.get("region")
+            if rg and not (rg[0] - 1e-9 <= x <= rg[2] + 1e-9 and rg[1] - 1e-9 <= y <= rg[3] + 1e-9):
+                continue
+            out.append((i_, round(float(va["size"]) / 2, 6), float(va["drill"]), float(va["cost"]), bool(va.get("only_dead"))))
+        return out
+
     def inbox(x, y, g=0.6):
         return BOX[0] - g <= x <= BOX[2] + g and BOX[1] - g <= y <= BOX[3] + g
 
@@ -788,16 +849,49 @@ def gen(a):
     for k, o in OPTS.items():
         if o.get("remove") and not OPTRM[k]:
             say(f"option {k}: its selectors match no fixed item")
-    POLYS, NECK = [], {}
+    # every net-tied polygon (and, with "zones_fixed", every filled zone of those nets) whose box meets the
+    # reach of new copper (the box, every key's region and ends, every option's adds; + 1 mm) -- by its BOX,
+    # not by a vertex: a polygon whose vertices all lie far off still covers the sites inside it (board1 R_LSJ
+    # r244 B1k: an option's via in a +5V_IN F.Cu polygon passed).  Every outline and its holes; edges and
+    # hole edges are fixed copper (tagged: a kill reads `polygon NET LAYER`).
+    ROI = list(BOX)
+
+    def roi(x, y):
+        ROI[:] = [min(ROI[0], x), min(ROI[1], y), max(ROI[2], x), max(ROI[3], y)]
+    for rg in [S.get("region")] + [(S["nets"][k_] or {}).get("region") for k_ in NETS] \
+            + [E_.get("region") for k_ in NETS for E_ in ((S["nets"][k_] or {}).get("ends") or [])]:
+        if rg:
+            roi(rg[0], rg[1])
+            roi(rg[2], rg[3])
+    for o_ in OPTS.values():
+        for A in o_.get("add", []):
+            for q in [A[k_] for k_ in ("at", "a", "b") if k_ in A] + ([A["rect"][:2], A["rect"][2:]] if "rect" in A else []):
+                roi(q[0], q[1])
+    ROI[:] = [ROI[0] - 1.0, ROI[1] - 1.0, ROI[2] + 1.0, ROI[3] + 1.0]
+    POLYS, NECK, POLYSEG = [], {}, {}
+    ZFIX = re.compile(S["zones_fixed"]) if S.get("zones_fixed") else None
+    psrc = []                                    # (net, layer, SHAPE_POLY_SET, stroke half width)
     for d in b.GetDrawings():
         if d.GetClass() != "PCB_SHAPE" or d.GetNetCode() <= 0 or not d.IsOnCopperLayer() \
                 or d.GetShape() != pcbnew.SHAPE_T_POLY:
             continue
-        o = d.GetPolyShape().Outline(0)
-        pts = [(M(o.CPoint(i).x), M(o.CPoint(i).y)) for i in range(o.PointCount())]
-        if not any(inbox(*q, 1.0) for q in pts):
+        psrc.append((leaf(d.GetNetname()), b.GetLayerName(d.GetLayer()), d.GetPolyShape(), M(d.GetWidth()) / 2))
+    for z in b.Zones() if ZFIX else ():
+        if z.GetIsRuleArea() or z.GetNetCode() <= 0 or not ZFIX.fullmatch(leaf(z.GetNetname())):
             continue
-        n, l = leaf(d.GetNetname()), b.GetLayerName(d.GetLayer())
+        for lid in z.GetLayerSet().CuStack():
+            if z.HasFilledPolysForLayer(lid):
+                psrc.append((leaf(z.GetNetname()), b.GetLayerName(lid), z.GetFilledPolysList(lid), 0.0))
+    for n, l, ps, phw, oi in [(n_, l_, p_, h_, i_) for n_, l_, p_, h_ in psrc for i_ in range(p_.OutlineCount())]:
+        o = ps.Outline(oi)
+        pts = [(M(o.CPoint(i).x), M(o.CPoint(i).y)) for i in range(o.PointCount())]
+        if not pts or max(min(q[0] for q in pts) - ROI[2], ROI[0] - max(q[0] for q in pts),
+                          min(q[1] for q in pts) - ROI[3], ROI[1] - max(q[1] for q in pts)) > 0:
+            continue
+        holes = []
+        for hi in range(ps.HoleCount(oi)):
+            h = ps.Hole(oi, hi)
+            holes.append([(M(h.CPoint(i).x), M(h.CPoint(i).y)) for i in range(h.PointCount())])
         for k, D in pulls.items():
             pl = S["pulls"][k]
             if pl["net"] != n or pl["layer"] != l:
@@ -828,9 +922,10 @@ def gen(a):
                            neck_before=before, neck_after=after)
             say(f"--pull {k}:{D}: {len(mv)} vertices of {n} {l} moved; narrowest depth over them "
                 f"{before[0]} -> {after[0]} mm")
-        POLYS.append((n, l, pts))
-        for P, Q in zip(pts, pts[1:] + pts[:1]):
-            addseg(n, l, P, Q, M(d.GetWidth()) / 2)
+        POLYS.append((n, l, pts, holes))
+        for ring in [pts] + holes:
+            for P, Q in zip(ring, ring[1:] + ring[:1]):
+                POLYSEG[id(addseg(n, l, P, Q, phw))] = (n, l)
     for k in pulls:
         if k not in NECK:
             die(f"--pull {k}: no polygon of {S['pulls'][k]['net']} on {S['pulls'][k]['layer']} has a vertex in verts")
@@ -843,9 +938,10 @@ def gen(a):
         nd.add(("on", o[1]) if o[0] == "rm" else ("off", o[1]))
         return True
 
-    def via_ok(net, x, y, nd=None):
+    def via_ok(net, x, y, nd=None, VR=VR, VD=VD):
         """(least margin over the required gap to fixed copper, ok-by-via-spacing). nd: a set that collects the
-        options a site needs (an option's item that fails is a need, not a failure)."""
+        options a site needs (an option's item that fails is a need, not a failure).  VR, VD: the via's radius
+        and drill (an alt size; default the spec's via)."""
         g, vok = 9.0, True
         for it in FX.q((x - 1.0, y - 1.0, x + 1.0, y + 1.0)):
             if it[1] == net:
@@ -871,8 +967,8 @@ def gen(a):
                 continue
             g = min(g, d - VR - k)
             vok = vok and not bad
-        for n, l, pts in POLYS:
-            if n != net and in_poly(x, y, pts):
+        for n, l, pts, hs in POLYS:
+            if n != net and in_polyh(x, y, pts, hs):
                 g = -1.0
         return g, vok
 
@@ -896,8 +992,8 @@ def gen(a):
     def link_ok(net, pts, hw, layer, extra=0.0, nd=None):
         """least margin over the required gap of a polyline on a layer (extra: added to every gap; nd: as via_ok)."""
         g = 9.0
-        for n, l, pp in POLYS:
-            if n != net and l == layer and any(in_poly(*q, pp) for q in pts):
+        for n, l, pp, hs in POLYS:
+            if n != net and l == layer and any(in_polyh(*q, pp, hs) for q in pts):
                 return -1.0
         for A, B in zip(pts, pts[1:]):
             bb = (min(A[0], B[0]) - 0.8, min(A[1], B[1]) - 0.8, max(A[0], B[0]) + 0.8, max(A[1], B[1]) + 0.8)
@@ -964,8 +1060,8 @@ def gen(a):
             NEED[k] = R["rule"].width(L["net"]) / 2 + R["rule"].clearance(L["net"], FULL.get(net, net))
         return NEED[k]
 
-    def blocks(net, via, segs):
-        """(ball, key) pairs shut: via = (x, y) or None, segs = [(A, B, hw, layer)]."""
+    def blocks(net, via, segs, VR=VR):
+        """(ball, key) pairs shut: via = (x, y) or None, segs = [(A, B, hw, layer)]; VR: the via's radius."""
         out = set()
         for L in LANES:
             s = L["seg"]
@@ -1165,65 +1261,74 @@ def gen(a):
                     shp = shapes(ex, ey, x, y, AXe, STe, DXe)
                     if not shp:
                         continue
-                    nd = set(E["needs"])
-                    g, vok = via_ok(n, x, y, nd if OPTS else None)
-                    why = any(abs(x - wx) < 1e-6 and abs(y - wy) < 1e-6 for wx, wy in WHY)
-                    if why:
-                        msgs.append(f"WHY {key} ({x}, {y}): via margin {g:.4f}, drill/hole ok {vok}; nearest: " + "; ".join(
-                            f"{it[0]} {it[1]} {it[2]} gap-req {gap:.4f}" for gap, it in sorted(via_why(n, x, y))[:4]))
-                    if (g < 0 or not vok) and (key in WHYK or "all" in WHYK) and (
-                            MLe is None or abs(x - ex) + abs(y - ey) <= MLe + 1e-9):
-                        ks = {f"{it[1]}/{it[2] or 'via'}/{it[3]}" for gap, it in via_why(n, x, y) if gap < 0}
-                        if len({k.split("/")[0] for k in ks}) == 1:      # one net alone kills this site
-                            kill.update(ks)
-                    if g < 0 or not vok:
-                        continue
-                    if EG and edge_via(x, y, VR, VD)[0] < 0:
-                        nedge += 1
-                        continue
-                    for pts in shp:
-                        Ln = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(pts, pts[1:]))
-                        if MLe is not None and Ln > MLe + 1e-9:
+                    std_ok = False
+                    for ai, r_, d_, ac_, od_ in [(None, VR, VD, 0.0, False)] + alts_at(key, x, y):
+                        if ai is not None and od_ and std_ok:
+                            continue                 # only_dead: an alt size only where the spec's via fails
+                        nd = set(E["needs"])
+                        g, vok = via_ok(n, x, y, nd if OPTS else None, r_, d_)
+                        why = ai is None and any(abs(x - wx) < 1e-6 and abs(y - wy) < 1e-6 for wx, wy in WHY)
+                        if why:
+                            msgs.append(f"WHY {key} ({x}, {y}): via margin {g:.4f}, drill/hole ok {vok}; nearest: " + "; ".join(
+                                f"{it[0]} {it[1]} {it[2]} gap-req {gap:.4f}" for gap, it in sorted(via_why(n, x, y))[:4]))
+                        if ai is None and (g < 0 or not vok) and (key in WHYK or "all" in WHYK) and (
+                                MLe is None or abs(x - ex) + abs(y - ey) <= MLe + 1e-9):
+                            ks = {f"{it[1]}/{it[2] or 'via'}/{it[3]}" for gap, it in via_why(n, x, y) if gap < 0}
+                            if len({k.split("/")[0] for k in ks}) == 1:      # one net alone kills this site
+                                kill.update(ks)
+                        if g < 0 or not vok:
                             continue
-                        if EG and min(edge_seg(p, q, LW / 2) for p, q in zip(pts, pts[1:])) < 0:
+                        if EG and edge_via(x, y, r_, d_)[0] < 0:
                             nedge += 1
                             continue
-                        nl = set(nd)
-                        if (x, y) in best and best[(x, y)][0] <= Ln and len(best[(x, y)][2]) <= len(nl):
-                            continue
-                        if link_ok(n, pts, LW / 2, LLe, 0.0, nl if OPTS else None) < 0:
-                            if key in WHYK or "all" in WHYK:
-                                kill["(link)"] += 1
-                            if why:
-                                msgs.append(f"WHY {key} ({x}, {y}): link {pts} on {LLe} margin {link_ok(n, pts, LW / 2, LLe):.4f}")
-                            continue
-                        if (x, y) in best and (len(best[(x, y)][2]), best[(x, y)][0]) <= (len(nl), Ln):
-                            continue
-                        best[(x, y)] = (Ln, pts, nl)
+                        bk = (x, y, ai)
+                        for pts in shp:
+                            Ln = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(pts, pts[1:]))
+                            if MLe is not None and Ln > MLe + 1e-9:
+                                continue
+                            if EG and min(edge_seg(p, q, LW / 2) for p, q in zip(pts, pts[1:])) < 0:
+                                nedge += 1
+                                continue
+                            nl = set(nd)
+                            if bk in best and best[bk][0] <= Ln and len(best[bk][2]) <= len(nl):
+                                continue
+                            if link_ok(n, pts, LW / 2, LLe, 0.0, nl if OPTS else None) < 0:
+                                if ai is None and (key in WHYK or "all" in WHYK):
+                                    kill["(link)"] += 1
+                                if why:
+                                    msgs.append(f"WHY {key} ({x}, {y}): link {pts} on {LLe} margin {link_ok(n, pts, LW / 2, LLe):.4f}")
+                                continue
+                            if bk in best and (len(best[bk][2]), best[bk][0]) <= (len(nl), Ln):
+                                continue
+                            best[bk] = (Ln, pts, nl, r_, d_, ac_)
+                        if ai is None and bk in best:
+                            std_ok = True
             nvl = collections.Counter()
-            for (x, y) in list(best):
-                pts = best[(x, y)][1]
-                w_ = vl_judge(n, x, y, VR, E["segs"] + [(p, q, LW / 2, LLe) for p, q in zip(pts, pts[1:])],
+            for bk in list(best):
+                x, y, ai = bk
+                pts = best[bk][1]
+                w_ = vl_judge(n, x, y, best[bk][3], E["segs"] + [(p, q, LW / 2, LLe) for p, q in zip(pts, pts[1:])],
                               bend_ok=len(pts) > 2)
                 if w_:
                     nvl[w_.split()[0]] += 1
-                    del best[(x, y)]
+                    del best[bk]
                     if any(abs(x - wx) < 1e-6 and abs(y - wy) < 1e-6 for wx, wy in WHY):
-                        msgs.append(f"WHY {key} ({x}, {y}): vialink {w_}")
+                        msgs.append(f"WHY {key} ({x}, {y}){'' if ai is None else ' alt ' + str(ai)}: vialink {w_}")
             if nedge or nvl:
                 msgs.append(f"{key} end {ei}: dropped {nedge} site(s) at the board edge, "
                             f"{sum(nvl.values())} by vialink" + (f" ({dict(nvl)})" if nvl else ""))
             if kill:
                 msgs.append(f"WHYKEY {key} end {ei}: {len(best)} sites; sites one net alone kills (within max_len; net/layer/kind, (rm): an option removes it): "
                     + ", ".join(f"{k} x{v}" for k, v in kill.most_common(8)))
-            for (x, y), (Ln, pts, nl) in best.items():
+            for (x, y, ai), (Ln, pts, nl, r_, d_, ac_) in best.items():
                 lsegs = [(p, q, LW / 2, LLe) for p, q in zip(pts, pts[1:])]
                 s45 = any(abs(q[0] - p[0]) > 1e-9 and abs(q[1] - p[1]) > 1e-9 for p, q in zip(pts, pts[1:]))
-                bl = sorted(set(E["blocks"]) | set(blocks(n, (x, y), lsegs)))
+                bl = sorted(set(E["blocks"]) | set(blocks(n, (x, y), lsegs, r_)))
                 ng = min([math.hypot(gx - x, gy - y) for gx, gy in gnd_vias] or [9e9])
                 exc = len(pts) > 2                   # a bent link: only straight45 + "exception" draws one
                 out.append(dict(net=n, key=key, end=ei, ex=ex, via=[x, y], link=[list(p) for p in pts],
                                   s45=s45, layer=LLe, **({"exc": True, "pad": E["pad"]} if exc else {}),
+                                  **({"alt": ai, "vr": r_, "vd": d_, "acost": ac_} if ai is not None else {}),
                                   len=round(Ln, 4), segs=[[list(p), list(q), hw, l] for p, q, hw, l in E["segs"] + lsegs],
                                   blocks=[[bb, list(k)] for bb, k in bl], gnd=round(ng, 4),
                                   **({"needs": needs_json(nl)} if nl else {})))
@@ -1238,7 +1343,8 @@ def gen(a):
         for c_ in got:
             c_["id"] = len(cands)
             cands.append(dict(id=c_.pop("id"), **c_))
-        say(f"{key}: {len(got)} candidate sites ({sum(1 for c in got if not c['blocks'])} shut no lane)"
+        say(f"{key}: {len(got)} candidate sites ({sum(1 for c in got if not c['blocks'])} shut no lane"
+            f"{', %d at an alt via size' % sum(1 for c in got if c.get('alt') is not None) if VALT else ''})"
             f"  t={time.time() - T0:.0f}s")
 
     # ------------------------------------------------------------ GND stitches
@@ -1388,7 +1494,10 @@ def gen(a):
                 if e is None or e - OK(it[1], jt[1]) >= 0:
                     continue
                 if oj is None:                   # copper no option removes: the option can never be on
-                    dby[f"{jt[1]}/{jt[2] or 'via'}/{ {'c': 'via|pad', 's': 'track', 'r': 'pad'}[jt[0]] }"] += 1
+                    if id(jt) in POLYSEG:            # a polygon's edge (or a hole's)
+                        dby["polygon %s %s" % POLYSEG[id(jt)]] += 1
+                    else:
+                        dby[f"{jt[1]}/{jt[2] or 'via'}/{ {'c': 'via|pad', 's': 'track', 'r': 'pad'}[jt[0]] }"] += 1
                     dead.append(f"{it[1]} {it[0]} on {it[2] or 'all'} vs {jt[1]} {jt[0]} on {jt[2] or 'all'} "
                                 f"gap {e - OK(it[1], jt[1]):.3f}")
                 elif oj[0] == "rm":
@@ -1396,6 +1505,19 @@ def gen(a):
                         nd.add(("on", oj[1]))
                 elif ONEG.get(k) is None or ONEG.get(oj[1]) != ONEG.get(k):
                     excl.add(oj[1])
+            # inside a polygon of another net on a layer the item is on (a via: every layer; a pad, a track:
+            # its own) -- the edges above catch copper near an edge, not copper wholly inside
+            if it[0] == "c":
+                probe = [(it[3], it[4])]
+            elif it[0] == "s":
+                probe = [it[3], it[4], ((it[3][0] + it[4][0]) / 2, (it[3][1] + it[4][1]) / 2)]
+            else:
+                r_ = it[3]
+                probe = [(r_[0], r_[1]), (r_[2], r_[1]), (r_[2], r_[3]), (r_[0], r_[3]), ((r_[0] + r_[2]) / 2, (r_[1] + r_[3]) / 2)]
+            for pn_, pl_, pp_, ph_ in POLYS:
+                if pn_ != it[1] and (it[2] is None or it[2] == pl_) and any(in_polyh(*q, pp_, ph_) for q in probe):
+                    dby[f"polygon {pn_} {pl_}"] += 1
+                    dead.append(f"{it[1]} {it[0]} on {it[2] or 'all'} inside the {pn_} polygon on {pl_}")
             if it[0] == "c":
                 bl |= set(blocks(it[1], (it[3], it[4]), []))
             elif it[0] == "s":
@@ -1431,6 +1553,33 @@ def gen(a):
                 if w:
                     dby[f"vialink {w}"] += 1
                     dead.append(f"{it[1]} via ({it[3]}, {it[4]}): vialink {w}")
+        # its tracks onto a FIXED via of their net (a join onto the board's via): that via's new links walked and
+        # judged too -- a link ending off the via's centre (board1 R_LSJ r244 C63_50: a VDD_SOC 45 ended 0.19 off
+        # its join via) fails route.py check's vialink gate like one onto a new via
+        osg = collections.defaultdict(list)
+        for jt in OPTIT[k]:
+            if jt[0] == "s":
+                osg[jt[1]].append((jt[3], jt[4], jt[5], jt[2]))
+        if osg:
+            rmp = {f"{PADREF[id(jt)][0]}.{PADREF[id(jt)][1]}" for jt in RMIT[k] if id(jt) in PADREF}
+            apads = [(f"{PADREF[id(it)][0]}.{PADREF[id(it)][1]}", it[2], it[3]) for it in OPTIT[k] if it[0] == "r"]
+        for n_, sg in osg.items():
+            xs_ = [q[0][0] for q in sg] + [q[1][0] for q in sg]
+            ys_ = [q[0][1] for q in sg] + [q[1][1] for q in sg]
+            fv = []
+            for jt in FX.q((min(xs_) - 1, min(ys_) - 1, max(xs_) + 1, max(ys_) + 1)):
+                oj = OPTOF.get(id(jt))
+                if jt[0] == "c" and jt[6] and jt[1] == n_ and not (oj and (oj[0] == "add" or k in oj[1])):
+                    fv.append(jt)
+            for jt in fv:
+                if not any(psd(jt[3], jt[4], A, B) <= jt[5] + hw + 1e-6 for A, B, hw, _l in sg):
+                    continue                     # no new track of its net touches it
+                vs = [(q[3], q[4], q[5]) for q in fv if q is not jt] + \
+                     [(q[3], q[4], q[5]) for q in OPTIT[k] if q[0] == "c" and q[6] and q[1] == n_]
+                w = vl_judge(n_, jt[3], jt[4], jt[5], sg, vs, apads, rmp)
+                if w:
+                    dby[f"vialink {w}"] += 1
+                    dead.append(f"{n_} board via ({jt[3]}, {jt[4]}): vialink {w}")
         for kk in o.get("drop", []):
             if kk not in NETS:
                 die(f"option {k}: drop {kk!r} is not a key")
@@ -1450,10 +1599,11 @@ def gen(a):
     items = cands + stitches + lopts
     NETL = sorted({it["net"] for it in items} | {gnd_net})
     pairing = dict(nets=NETL, ok=[[OK(p, q) for q in NETL] for p in NETL], vsep=[[vsep(p, q) for q in NETL] for p in NETL],
-                   vr=VR, dom_window=int(S.get("dom_window", 120)), dom_reach=float(S.get("dom_reach", 0.11)))
+                   vr=VR, vd=VD, h2h=H2H, clr=[[clr(p, q) for q in NETL] for p in NETL], dom_window=int(S.get("dom_window", 120)), dom_reach=float(S.get("dom_reach", 0.11)))
     pcb = Path(RB.pcb)
     out = dict(tool="sitesolve", args=a, spec=str(spec_p), board=str(bdir),
                board_sha1=hashlib.sha1(pcb.read_bytes()).hexdigest()[:12],
+               via_alt=VALT,
                rules=dict(clearance=FLAT if FLAT is not None else "classes", margin=MARG, via=VIA, link_width=LW,
                           min_clearance=MINCLR, hole_to_hole=H2H, hole_clearance=HCLR,
                           copper_to_edge=EDGE_CU, hole_to_edge=EDGE_H, via_link_diag=VL_DIAG),
@@ -1492,7 +1642,7 @@ def conf(a):
     netix = {n: i for i, n in enumerate(NETL)}
     for it in items:
         it["_bb"] = item_bb(it, VR)
-    CF = Conf(items, PR["ok"], PR["vsep"], netix, VR)
+    CF = Conf(items, PR["ok"], PR["vsep"], netix, VR, CLRM=PR.get("clr"), VD=PR.get("vd"), H2H=PR.get("h2h"))
     _W["conf"] = CF
     NOD = "--nodom" in a
     covs = collections.defaultdict(set)
@@ -1505,7 +1655,7 @@ def conf(a):
         info[c["id"]] = (c["len"], int(bool(c.get("s45"))), frozenset((bb, tuple(k)) for bb, k in c["blocks"]),
                          frozenset((k, tuple(v) if isinstance(v, list) else v) for k, v in c.get("needs", [])),
                          None if (not G or GR is None or c["gnd"] <= GR) else frozenset(covs[c["id"]]),
-                         int(bool(c.get("exc"))))
+                         int(bool(c.get("exc"))), int(c.get("alt") is not None))
     _W["info"], _W["win"], _W["domr"] = info, PR["dom_window"], PR["dom_reach"]
     CH = max(64, len(items) // (JOBS * 8) + 1)
     chunks = [(lo, min(len(items), lo + CH)) for lo in range(0, len(items), CH)]
@@ -1530,7 +1680,11 @@ def conf(a):
     if NREF:
         import random
         okf = lambda p, q: PR["ok"][netix[p]][netix[q]]
-        vsf = lambda p, q: PR["vsep"][netix[p]][netix[q]]
+        def vsf(p, q):
+            if "vr" not in p and "vr" not in q:
+                return PR["vsep"][netix[p["net"]]][netix[q["net"]]]
+            return max(p.get("vr", VR) + q.get("vr", VR) + PR["clr"][netix[p["net"]]][netix[q["net"]]],
+                       (p.get("vd", PR["vd"]) + q.get("vd", PR["vd"])) / 2 + PR["h2h"])
         PI = Idx()
         for it in items:
             PI.add(it["_bb"], it)
@@ -1826,9 +1980,10 @@ def solve(a):
         m.Add(sum(sat.values()) >= int(NEED))
     if ATMOST is not None:
         m.Add(sum(sat.values()) <= int(ATMOST))
-    if OP:                                        # keys met first, then options and freed balls by cost
+    ACOST = sum(int(round(c["acost"] * 100)) * x[c["id"]] for c in C if c.get("alt") is not None)
+    if OP or any(c.get("alt") is not None for c in C):   # keys met first, then options, alt vias, freed balls by cost
         WS, FC = 10**14, float(opt(a, "--freecost", 20))
-        OCOST = sum(int(round(v["cost"] * 100)) * o[k] for k, v in OP.items()) + int(round(FC * 100)) * sum(nf)
+        OCOST = sum(int(round(v["cost"] * 100)) * o[k] for k, v in OP.items()) + int(round(FC * 100)) * sum(nf) + ACOST
         m.Maximize(sum(sat.values()) * WS - OCOST * 10**7 - sum(s.values()) * 10**5 - W45 * N45 - WEXC * NEXC - LEN)
     else:
         WS = 10**9
@@ -1850,6 +2005,8 @@ def solve(a):
                 nets[c.get("key", c["net"])] = dict(net=c["net"], end=c["end"], via=c["via"], link=c["link"],
                                                     layer=c.get("layer"), s45=c.get("s45", False), end_x=c["ex"],
                                                     **({"exc": True} if c.get("exc") else {}),
+                                                    **({"via_size": [round(2 * c["vr"], 4), c["vd"]], "via_alt": c["alt"]}
+                                                       if c.get("alt") is not None else {}),
                                                     len=c["len"], gnd_mm=c["gnd"],
                                       blocks=c["blocks"])
         res.update(sited=len(nets), failed=[n for n in D["nets"] if n not in nets], nets=nets,
@@ -1870,6 +2027,15 @@ def solve(a):
             say(f"LEAD: {len(exs)} via-link exception(s)")
             for e_ in exs:
                 say(f"  exception {e_['key']} {e_['pad']} via {e_['via']} link {e_['link']}")
+        alts = [dict(key=c.get("key", c["net"]), net=c["net"], via=c["via"], size=[round(2 * c["vr"], 4), c["vd"]],
+                     alt=c["alt"], cost=c["acost"]) for c in C if c.get("alt") is not None and sv.Value(x[c["id"]])]
+        res["via_alt"] = alts
+        if alts:
+            LEADS.append(f"{len(alts)} alt via(s): a via at a via_alt size, not the spec's via -- the board's via "
+                         "rules (14_fab.md, the net class) must allow each before it is laid")
+            say(f"LEAD: {len(alts)} alt via(s)")
+            for e_ in alts:
+                say(f"  alt via {e_['key']} ({e_['net']}) at {e_['via']} size {e_['size']}")
         if OP:
             on = {k: OP[k]["cost"] for k in OP if sv.Value(o[k])}
             res.update(options=on, option_cost=round(sum(on.values()), 3),

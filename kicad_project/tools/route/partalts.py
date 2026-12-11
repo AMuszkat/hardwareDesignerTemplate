@@ -31,6 +31,13 @@ WHAT A POSITION MUST PASS (cheapest first; the rejection counts are printed by r
     the same tests as the part (its courtyard also clear of the part's new one), the link pad 5 -> C126.1
     is one straight axis segment clear of foreign copper, and C126's other pads join as above.  The
     nearest legal companion (link length + its joins) is taken.  Unconnected pads are copper only.
+  Polygons: every net-tied copper polygon (PCB_SHAPE poly with a net; outline less its holes) is fixed
+  copper of its net on its layer -- a part or companion pad on that layer, a link on it, a new via (every
+  layer) inside one of another net or nearer its edge than the clearance is refused, counted under
+  "polygon NET LAYER" (part pads), "c_polygon NET LAYER" (companion) and, in the via rejections,
+  "polygon NET LAYER" (a new via) and "link polygon NET LAYER" (a link).  A join onto a via ends at the
+  via's CENTRE, on the pad's axis (or 45) ray, or that ray gives no join (vialink: a link off a via's
+  centre is via-offset/via-angle, which route.py check fails).
   Via bars: --viabars SPEC (a netgroup / sitesolve spec): no new via inside its "fields" boxes or its
   "block" rects with "vias" (+0.2), no link through a "block" rect of that layer.
 
@@ -135,6 +142,46 @@ def seg_rect(a, b, r):
                seg_dist((L, T), a, b), seg_dist((R, T), a, b), seg_dist((R, B), a, b), seg_dist((L, B), a, b))
 
 
+def in_ring(x, y, pts):
+    """ray parity: (x, y) inside the closed ring pts"""
+    c, n = False, len(pts)
+    for i in range(n):
+        (x1, y1), (x2, y2) = pts[i], pts[(i + 1) % n]
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            c = not c
+    return c
+
+
+def poly_hit(net, layers, pts=(), segs=(), rects=(), r=0.0):
+    """the first net-tied copper polygon of ANOTHER net on one of `layers` that new copper reaches -- points
+    (x, y) of radius r (a via: every layer), segments (a, b) of half width HW, rects (L, T, R, B) -- inside
+    it (outline less holes) or nearer its edge than the clearance; -> "NET LAYER" or None.  The polygons
+    are fixed copper a count has to keep off (board1 R_LSJ r244 B1k: a C63_50 GND via in a +5V_IN F.Cu
+    polygon passed partalts and sitesolve, failed route.py check)."""
+    clr = C.clr
+    for n, Ln, ring, holes, hw, bb in C.polys:
+        if n == net or Ln not in layers:
+            continue
+        m = hw + clr + max(r, HW) + 1e-6
+        near = [q for q in pts if bb[0] - m <= q[0] <= bb[2] + m and bb[1] - m <= q[1] <= bb[3] + m]
+        nsg = [g for g in segs if min(g[0][0], g[1][0]) <= bb[2] + m and max(g[0][0], g[1][0]) >= bb[0] - m
+               and min(g[0][1], g[1][1]) <= bb[3] + m and max(g[0][1], g[1][1]) >= bb[1] - m]
+        nrc = [q for q in rects if q[0] <= bb[2] + m and q[2] >= bb[0] - m and q[1] <= bb[3] + m and q[3] >= bb[1] - m]
+        if not (near or nsg or nrc):
+            continue
+        ins = lambda x, y: in_ring(x, y, ring) and not any(in_ring(x, y, h) for h in holes)
+        if any(ins(*q) for q in near) or any(ins(*g[0]) or ins(*g[1]) for g in nsg) \
+                or any(ins((q[0] + q[2]) / 2, (q[1] + q[3]) / 2) for q in nrc):
+            return f"{n} {Ln}"
+        for rg in [ring] + holes:
+            for a, b in zip(rg, rg[1:] + rg[:1]):
+                if any(seg_dist(q, a, b) - hw - r < clr for q in near) \
+                        or any(seg_seg(g[0], g[1], a, b) - hw - HW < clr for g in nsg) \
+                        or any(seg_rect(a, b, q) - hw < clr for q in nrc):
+                    return f"{n} {Ln}"
+    return None
+
+
 def inrect(x, y, r, m=0.0):
     return r[0] - m <= x <= r[2] + m and r[1] - m <= y <= r[3] + m
 
@@ -218,6 +265,10 @@ class Geo:
         for r in bars:
             if seg_rect(a, b, r) <= HW:
                 return False
+        ph = poly_hit(net, (Ln,), segs=[(a, b)]) if getattr(C, "polys", None) else None
+        if ph:
+            C.phits["link polygon " + ph] += 1
+            return False
         for c in newcu:
             if c[0] == net:
                 continue
@@ -242,7 +293,7 @@ class Geo:
                 return f"track {Ln}"
         for v in vias:
             if math.hypot(x - v[1], y - v[2]) <= v[3] - 0.005:
-                return f"via ({v[1]:.3f},{v[2]:.3f})"
+                return f"via ({v[1]!r},{v[2]!r})"
         for p in pads:
             if inrect(x, y, p[1:5], -0.005):
                 return "pad"
@@ -283,6 +334,15 @@ def join_link(rect, Ln, net, others, newcu):
                 if inrect(x, y, rect):
                     continue
                 w = C.geo.on_own(x, y, own, Ln)
+                if w and w.startswith("via ("):
+                    # a link onto a via ends in its centre (vialink's judge: off the centre is via-offset /
+                    # via-angle; board1 R_LSJ r244 C63_50 VDD_SOC ended 0.19 mm off its join via): the centre
+                    # on this ray, or no join this way
+                    vx, vy = (float(q) for q in w[5:-1].split(","))
+                    tt = (vx - cx) * dx + (vy - cy) * dy
+                    if abs((vx - cx) * dy - (vy - cy) * dx) / math.hypot(dx, dy) > 0.005 or tt <= 0:
+                        break
+                    x, y = cx + dx * tt / (dx * dx + dy * dy), cy + dy * tt / (dx * dx + dy * dy)
                 if w:
                     if C.geo.link_ok(Ln, (cx, cy), (x, y), net, others, lbars(Ln), newcu):
                         d = math.hypot(x - cx, y - cy)
@@ -440,6 +500,10 @@ def newvia(rect, Ln, net, fullnet, others, newcu, vrej):
             if via_barred(x, y):
                 vrej["field"] += 1
                 continue
+            ph = poly_hit(net, C.cu, pts=[(x, y)], r=S.VIA / 2)
+            if ph:
+                vrej["polygon " + ph] += 1
+                continue
             if any(c[1] == "via" and math.hypot(x - c[2][0], y - c[2][1]) < S.VIA + C.clr for c in newcu):
                 vrej["newvia"] += 1
                 continue
@@ -591,6 +655,10 @@ def companion(sd, Ln, x, y, rects, pads, cc_main, newcu, vrej, rej):
                 if lanes_shut(crects, cpads, sd):
                     rej["c_lanes"] += 1
                     continue
+                ph = next((h for h in (poly_hit(p[5], (Ln,), rects=[r]) for p, r in zip(cpads, crects)) if h), None)
+                if ph:
+                    rej["c_polygon " + ph] += 1
+                    continue
                 if best is not None and d >= best[1]:
                     break
                 if not C.geo.link_ok(Ln, (acx, acy), (tx, ty), anet,
@@ -657,6 +725,7 @@ def task(t):
     """one (side, rot, column): every y of that x.  -> (alts, rejections, via rejections)"""
     sd, rot, i = t
     rej, vrej = Counter(), Counter()
+    C.phits = Counter()                        # links a polygon kills (Geo.link_ok), merged into vrej below
     out = []
     g = geom(sd, rot, C.ref)
     pads, c, crs = g["pads"], g["court"], g["crs"]
@@ -676,6 +745,10 @@ def task(t):
             continue
         if C.PC[sd].test(C.cps[(C.ref, sd)], x, y, rot):
             rej["padcopper"] += 1
+            continue
+        ph = next((h for h in (poly_hit(p[5], (Ln,), rects=[r]) for p, r in zip(pads, rects)) if h), None)
+        if ph:
+            rej["polygon " + ph] += 1
             continue
         newcu = []
         anchor = C.comp[2] if C.comp else None
@@ -709,6 +782,7 @@ def task(t):
             rec["rail"] = dict(what=j0["what"], kind=j0["kind"], via=j0["via"], segs=j0["segs"])
         rec.update(ends=ends, joins=joins, companions=comps)
         out.append(rec)
+    vrej.update(C.phits)
     return out, rej, vrej
 
 
@@ -761,6 +835,22 @@ def setup(a):
             for t in B.b.GetTracks() if t.Type() == pcbnew.PCB_VIA_T
             and ("via", short(t.GetNetname()), r3((mm(t.GetPosition().x), mm(t.GetPosition().y)))) not in gone]
     C.geo = Geo(layers, vias, C.clr, brute=a.brute)
+    C.cu, C.phits = cu, Counter()
+    # every net-tied copper polygon (outlines and holes): fixed copper of its net on its layer (poly_hit)
+    C.polys = []
+    for d in B.b.GetDrawings():
+        if d.GetClass() != "PCB_SHAPE" or d.GetNetCode() <= 0 or not d.IsOnCopperLayer() \
+                or d.GetShape() != pcbnew.SHAPE_T_POLY:
+            continue
+        ps = d.GetPolyShape()
+        for oi in range(ps.OutlineCount()):
+            ring = lambda ch: [(mm(ch.CPoint(k).x), mm(ch.CPoint(k).y)) for k in range(ch.PointCount())]
+            o = ring(ps.Outline(oi))
+            if not o:
+                continue
+            C.polys.append((short(d.GetNetname()), B.b.GetLayerName(d.GetLayer()), o,
+                            [ring(ps.Hole(oi, h)) for h in range(ps.HoleCount(oi))], mm(d.GetWidth()) / 2,
+                            (min(q[0] for q in o), min(q[1] for q in o), max(q[0] for q in o), max(q[1] for q in o))))
     C.fills = {}
     for z in B.b.Zones():
         if z.GetIsRuleArea():

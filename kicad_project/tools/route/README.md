@@ -96,6 +96,27 @@ typed, else inside the board folder (`routing/R1.json`).
   of its 45, so a legal site wins wherever one meets the same keys, lists each chosen one under `"exceptions"` (key,
   net, pad, via, link) and prints `LEAD: N via-link exception(s)`. Without `"exception"` straight45 still dies.
   PROOF: test_sitesolve.py `exceptions` (board1 R_LSJ r243: the J1 strip's 55/55 rested on bent links).
+  TRAP: polygons a count never saw -- board1 R_LSJ r244 B1k 133/133 -> CHECK FAIL: a partalts option put C63_50's
+  GND via inside a +5V_IN F.Cu polygon, and its VDD_SOC 45 ended 0.19 mm off its join via (2026-12-11). gen loaded a
+  polygon only when a VERTEX lay near the box (a big polygon around it was missed), read no holes, and tested option
+  copper against polygon EDGES only (copper wholly inside passed). Now every net-tied polygon whose BOX meets the
+  reach (the box, key regions and ends, option adds, + 1 mm) is loaded, outlines and holes; an option's via is
+  tested inside every other-net polygon on EVERY layer, a pad or track on its own (`DEAD opt: polygon NET LAYER`,
+  an edge kill reads the same); an option's tracks onto a FIXED via of their net are walked and judged by vialink
+  like its own vias (`DEAD opt: vialink via-offset ...`). Filled ZONES are not fixed copper by default (route.py
+  check refills them; a pour gives way): `"zones_fixed": "NETREGEX"` makes the named nets' fills fixed too.
+  partalts tests the same polygons (pads on their layer, links, new vias on every layer; counted `polygon NET
+  LAYER`, `c_polygon ...`, `link polygon ...`) and ends a straight join onto a via at its centre or not at all.
+  PROOF: test_sitesolve.py `polygons`, test_partalts.py `polygons` (each fails on the old tool).
+  THE ALT VIA TERM: `"via_alt": {"size": D, "drill": H, "cost": C, "keys": [KEY,..], "region": [x0,y0,x1,y1],
+  "only_dead": false}` (or a list of them; neither keys nor region = every key; region tests the via's centre) lets
+  a covered key site its via at that size too, every rule held at the alt size (pad gap, hole-to-hole, edge, lanes,
+  vialink, the pairwise conflicts with each via's own radius and drill); solve charges C per alt via on the option
+  scale (keys first, then options + alt vias + freed balls by cost, then 45s and length), lists each under
+  `"via_alt"` (key, net, via, size [dia, drill], alt, cost) and prints `LEAD: N alt via(s)` -- the size is the
+  board's rules' to allow (14_fab.md, net class) before it is laid. Dominance never drops a standard-via site for an
+  alt one; `only_dead` offers the alt size only at points where the spec's via is dead. PROOF: test_sitesolve.py
+  `via_alt` (board1 R_LSJ r244 B1k: 20 off-strip 0.35 vias the count had used at the spec's size).
 - **`partalts.py` -- every legal site of a small part (any pin count), as a sitesolve option group.**
   `tools/kpy tools/route/partalts.py --board COPY REF BOX OUT.json --rots 0,90,180,270 --sides F,B --path x0,y0,x1,y1
   --end NETS --join NETS [--companion CREF:CPAD@PAD] [--viabars SPEC] [--workers N]`: each pad's net is a moving END
