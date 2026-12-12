@@ -308,6 +308,22 @@ def keys_options():
            and sorted(R["nets"]) == (["S3"] if on == ["GA"] else ["S2"]),
            f"group G one: one added pad, the other site taken -- {on} {R and sorted(R['nets'])}")
         ok(D is not None and any(c.get("needs") for c in D["cands"]), "a site under an added pad carries its need")
+        # "excl": a clash the copper does not show (two parts' courtyards, pad gap, silk) named by the spec
+        xopts = {"PA": {"cost": 0, "group": "P", "drop": ["S2"]}, "PA2": {"cost": 5, "group": "P", "drop": ["S2"]},
+                 "PB": {"cost": 0, "group": "R", "drop": ["S3"]}}
+        xg = {"P": "one", "R": "one"}
+        D, R = gen_solve(d, t, dict(base, options=xopts, option_groups=xg), "xno")
+        ok(R is not None and sorted(R["options"] or []) == ["PA", "PB"], f"no excl: the cheapest of each group -- {R and R['options']}")
+        for tag, who in (("xa", ("PA", "PB")), ("xb", ("PB", "PA"))):      # named on either side, the same answer
+            xo = {k: dict(v, **({"excl": [who[1]]} if k == who[0] else {})) for k, v in xopts.items()}
+            D, R = gen_solve(d, t, dict(base, options=xo, option_groups=xg), tag)
+            ok(R is not None and R["status"] == "OPTIMAL" and sorted(R["options"] or []) == ["PA2", "PB"],
+               f"excl {who[0]} -> {who[1]}: the pair is never both on -- {R and (R['status'], R.get('options'))}")
+        xo = dict(xopts, PA=dict(xopts["PA"], excl=["NOPE"]))
+        sp = Path(t) / "spec_xbad.json"
+        sp.write_text(json.dumps(dict(base, options=xo, option_groups=xg)))
+        rc, txt = sh([sys.executable, TOOL, "gen", "--board", d, sp, Path(t) / "c_xbad.json.gz"])
+        ok(rc != 0 and "NOPE" in txt, f"excl naming no option is refused (exit {rc})")
 
 
 # ---------------------------------------------------------------------------------------- rip-aware options

@@ -89,7 +89,10 @@ OPTIONS (in the solve, not on the command line): "options": {NAME: {"cost", "gro
   option would have to take), hits removable copper needs that removal (a clause: not opt, or one of the
   options that remove that item -- the dead test is rip-aware and exact; test_sitesolve.py rip_aware),
   hits another option's copper excludes it; its tracks and vias shut exit lanes like any site.  "drop" meets a key without a
-  site.  An end may carry "opt_on" / "opt_off" [names] (it exists only with / without them) and
+  site.  "excl": [NAMES] -- options never on together with this one (named on either side; a pair of one
+  group excludes itself already): the clash of two PARTS that option copper does not show -- courtyards,
+  place.py's pad gap (mask web), silk over a mask opening (board1 R_LSJ r244 A2k: C63_15 + R103_22 closed
+  133/133 and failed place.py check).  An end may carry "opt_on" / "opt_off" [names] (it exists only with / without them) and
   "shift" [dx, dy] (a part moved by an option).  Stitches and lines treat an option's copper as fixed.
   VIA TO PAD, OWN NET (with "pad_gap"): an option's VIA is judged against every pad of its own net too,
   as a candidate site is -- its copper keeps pad_gap from the pad, or it stands IN the pad of a part
@@ -1583,6 +1586,11 @@ def gen(a):
         for kk in o.get("drop", []):
             if kk not in NETS:
                 die(f"option {k}: drop {kk!r} is not a key")
+        for kk in o.get("excl", []):             # the spec's own exclusions: what copper cannot show (two parts' courtyards)
+            if kk not in OPTS:
+                die(f"option {k}: excl {kk!r} is not an option")
+            if kk != k and (ONEG.get(k) is None or ONEG.get(kk) != ONEG.get(k)):
+                excl.add(kk)
         optout[k] = dict(cost=float(o.get("cost", 0.0)), group=o.get("group"), removes=OPTRM[k], adds=len(OPTIT[k]),
                          drop=list(o.get("drop", [])), needs=needs_json(nd), excl=sorted(excl), dead=dead[:5],
                          dead_by=dict(dby.most_common()),
