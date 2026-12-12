@@ -73,6 +73,14 @@ same problem that adds one more allowance is the failure this prevents:
 nine terms on one bus went out one at a time, each with its own two-hour
 count and its own decision, over five days.
 
+**A rung that takes a signal off a connector is checked against the pin map
+before it is offered.** Set that pin `nc` in the pin-map generator and run it
+(revert after): its checks name every earlier decision the rung breaks, and
+those go into the rung's cost as the user reads it -- with the pin the other
+board's function moves to. One such rung was put to the user naming only the
+new carrier's use of the pin; the generator's check for the older base board
+(a user decision) fired only after the user had allowed it.
+
 **A `WALL` question is one the board's tools wrote** (`route.py wall`, when
 a routing group's effort budget was spent or a round showed what blocks it:
 `kicad_project/tools/route/budget.py`). It carries the ledger -- every round
