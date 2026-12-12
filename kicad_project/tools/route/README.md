@@ -3253,12 +3253,12 @@ board1 tmpWork/R_LSJ/d157terms/d159/run_d159r1/replay_fix.txt and iter03_preview
 not 0..10`). A spec cut down for a copy where some nets were laid as fixed copper keeps the survivors' stage numbers,
 gaps and all. Renumber the stages in order (same relative order, nothing else touched) before the run. board1 R_LSJ
 t8 2026-12-09, LSJt8r1 -> LSJt8r1b. **PROOF:** the renumbered spec starts (`restage.py` passes its `check_map`).
-- **TRAP: a relaxed rule area's edge is read from the board, and a self-check of it tests every pair both ways** (board1
 - **TRAP: two part families in one `sitesolve` count clash where no copper does.** Each option is tested against
   the fixed copper and the other options' copper; two parts' courtyards, `place.py`'s pad gap (mask web + twice
   the expansion, 0.19 mm where the clearance is 0.10) and silk over a mask opening are not copper. Compute the
   pairs with `place.py`'s geometry and name them: option `"excl": [NAMES]` (either side). Board1 R_LSJ r244: all
   12 closing rows held such a pair. PROOF: test_sitesolve.py `keys_options` (3 fail on the old gen).
+- **TRAP: a relaxed rule area's edge is read from the board, and a self-check of it tests every pair both ways** (board1
 R4 exits, 2026-11-27). A lay script modelled the first-mm area's north edge at one y for the whole part; west of one x
 the outline steps 0.5 mm, and a lane legal in the model sat 0.11 mm from a via. The fix passed a point-wise self-check
 that took each sample's nearest partner one way and counted a point ON the edge as inside; `route.py check` failed it at
