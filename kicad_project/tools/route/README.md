@@ -684,6 +684,14 @@ its docstring. What the spec has to be told:
   Netgroup still settles the order: count the inversions between the two ends
   first (the routing skill), and fix it with `to_xy` lane legs when a crossing
   needs a layer swap -- negotiation does not find one.
+- **A net end kept inside a `field` must stand past its margin, and a lift on a counting copy
+  stops at the field edge.** TRAP (board1 R_LSJ r247, 2026-12-13): a ceiling copy lifted five
+  escapes down to their U1 balls and its `--setup` shut each end, since netgroup lays no new via
+  inside a field; a kept dogbone via at x 21.675 (box edge 21.705) was shut too, and so was one
+  at 21.5: the field is shut about 0.26 mm beyond its box, plus any exit-lane band. WORKED: lift
+  only outside the field and keep each escape's in-field piece (ball, dogbone, via) as the net's
+  end; where the kept end sits within the margin, a short stub on the copy carries it out
+  (0.275 mm F.Cu there). Prove it with `netgroup.py --setup`: no `BLOCKED SOURCE/GOAL` at the end.
 - **Another net's filled pour on a routing layer is a static obstacle, never a `plane`.** TRAP
   (board1 J1S_pre, 2026-11-24): with In5 in the spec's layers, the In5 VDD_GPU_VPU_DRAM pour shut
   five nets outright (BLOCKED SOURCE). And a `block` whose layer is not in the spec's `layers`
