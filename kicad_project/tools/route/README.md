@@ -255,6 +255,15 @@ to end once read "0 closed". `check` and `apply` count with pcbnew
 model's vias unconnected (board 1's `esc_gate.py`) raises the count by those
 vias: compare a plain copy when the number matters.
 
+⚠ **TRAP: a falling total hides a net the plan opened.** `check` compared the open count as one
+total, so a plan that joined 61 connections and opened one net that was whole read 277 -> 216 and
+passed. Now it is per net (`net_opens`: a net's pad clusters minus one, by KiCad's
+`GetConnectedItems`): a net at 0 before and open after is `RULE opens: the plan opens NET (k open),
+joined before it` unless the plan's `"opens": [{"net", "why"}]` names it (reported as `OPENS ...,
+declared`; a `why` is required, a declared net the plan does not open is reported for deletion). A
+net open before and more open after is named in the summary line only. PROOF: test_route_opens.py
+(`rip_opens_fails`, `declared_opens`, `opens_needs_reason`; board1 R_LSJ joint1, concept rev 247).
+
 ⚠ **One thing KiCad's DRC cannot see, and the gate checks itself: a short that
 KiCad renames away.** When a board is saved, `pcbnew` gives a track or via
 that touches a pad of *another* net — with no pad of its own net in the same
@@ -414,6 +423,14 @@ reviewed with the copper (at the group's milestone, or the fab release):
   FAIL). Judge the entry on the board in the order the pieces will be applied.
 - a via that cannot be linked by the rule: `routing/vialink_exceptions.json`
   (`{"via": [x, y], "why"}`), listed by every audit, never counted.
+  TRAP: a declaration accepted ANY shape -- vialink's `live()` drops every declared site, so
+  board1 R_LSJ joint1's BOOT_MODE1 link at R6.1 (three pieces, 45/0/45) passed `check`. Now
+  `check` re-walks every declared bent site (`declared_bent_faults`, vialink's own `links_of`)
+  and a link it ADDS that is not the once-bent link -- exactly two pieces, one axial and one at
+  45 degrees, out of the pad centre into the via centre, within LINK_MAX -- is `RULE vialink:
+  declared ...`; a misshaped declared link already on the board is counted in a note, not
+  failed. PROOF: test_route_opens.py `declared_bent_shape`; joint1 on its base finds BOOT_MODE1
+  R6.1 (3 pieces) and NRPIBOOT R5.1 (pad piece 0.25 mm off centre), joint2/joint3 none.
 
 Some rows are *also* expressed as `.kicad_dru` rules by `board_setup.py` (a
 no-via class, an area clearance). Then DRC and the guide agree independently,

@@ -59,6 +59,7 @@ A plan may carry, besides tracks/vias/zones:
                                                                      layers" IN PLACE (their UUID, and so the manifest
                                                                      of the group that laid them, is kept)
   thermals  true                                                     type the guide's thermal policy, then refill
+  opens     [{"net", "why"}]                                         nets the plan leaves open on purpose (below)
 `apply` lays them in that order, in one save, and the manifest records what
 was added (by UUID) and what was removed (a rip is undone from the backup).
 
@@ -78,6 +79,20 @@ escape count on the vias calls the lane free.  <board>/routing/prelayout.json na
 (exitlane.py's docstring).  Then `check` judges every entry whose courtyard (+1 mm) the plan's copper
 or rips come near, on the board before and with the plan, and refuses a ball the plan leaves without
 the lane it had (RULE exitlane:); `audit` prints an `exitlane` line.  Without the key, "not run".
+
+A NET THE PLAN OPENS.  `check` counts every net's open connections (its pads in n pieces of copper
+are n - 1, by KiCad's connectivity) on the board before the plan and with it: a net joined before
+(0) and open with the plan fails (RULE opens:) -- the total "open connections A -> B" hides a net a
+plan's rips open behind the 60 it closes (board1 R_LSJ joint1: PMIC_EN, joined on L1, open after).
+A net the plan means to leave open is named in "opens", each with its reason: printed every run,
+never failed; one declared and not opened is printed to be deleted.
+
+A DECLARED VIA LINK IS STILL JUDGED ON ITS SHAPE.  vialink.py lifts a site declared in
+routing/vialink_exceptions.json whatever its shape; the declaration grants the ONCE-BENT link
+(10_layout #48 (3)): two pieces, one axial and one at 45 degrees, in either order, out of the
+pad's centre line and into the via's centre, pad centre to via centre at most 3.0 mm straight.
+`check` re-walks every declared multi-piece (via-angle) link and fails one this plan makes that
+is any other shape (RULE vialink: declared ... is not the once-bent link).
 
 A STALE PLAN IS REFUSED BEFORE ANY GATE (origin.py; exit 5).  A planner writes
 <plan>.origin.json beside its plan: the spec's hash and the board file's.
@@ -751,6 +766,65 @@ def open_conn(b):
     return b.GetConnectivity().GetUnconnectedCount(False)
 
 
+def net_opens(b):
+    """{net name: open connections} by KiCad's connectivity: a net whose pads lie in n separate pieces
+    of copper is n - 1 open (GetConnectedItems returns a pad's whole piece).  Nets with fewer than
+    two pads are left out.  The per-net count the total of open_conn hides: board1 R_LSJ joint1
+    closed 62 and opened PMIC_EN, and "282 -> 220" read as progress."""
+    import pcbnew
+    if isinstance(b, (str, Path)):
+        b = pcbnew.LoadBoard(str(b))
+    b.BuildConnectivity()
+    c = b.GetConnectivity()
+    by = defaultdict(list)
+    for f in b.GetFootprints():
+        for p in f.Pads():
+            if p.GetNetCode() > 0:
+                by[p.GetNetCode()].append(p)
+    out = {}
+    for pads in by.values():
+        if len(pads) < 2:
+            continue
+        seen, n = set(), 0
+        for p in pads:
+            if p.m_Uuid.AsString() in seen:
+                continue
+            n += 1
+            seen.add(p.m_Uuid.AsString())
+            seen.update(x.m_Uuid.AsString() for x in c.GetConnectedItems(p) if x.Type() == pcbnew.PCB_PAD_T)
+        out[pads[0].GetNetname()] = n - 1
+    return out
+
+
+def opens_gate(plan, before, after):
+    """(notes, failures): every net joined before the plan (0 open) and open with it fails, unless
+    the plan names it in "opens" with its reason -- then it is printed, every run."""
+    decl = {}
+    for e in plan.get("opens", []):
+        if not isinstance(e, dict) or not e.get("net") or not (e.get("why") or "").strip():
+            die(f'plan: "opens" entries are {{"net": NAME, "why": REASON}}, each with its reason: {e!r}')
+        decl[e["net"]] = e["why"]
+    def declared(net):
+        return next((w for k, w in decl.items() if k == net or k == short(net)), None)
+    opened = sorted(n for n, k in after.items() if k > 0 and before.get(n, 0) == 0)
+    worse = sorted(n for n, k in after.items() if before.get(n, 0) > 0 and k > before[n])
+    notes = [f"opens: {sum(1 for k in before.values() if k)} net(s) open before, {sum(1 for k in after.values() if k)} "
+             f"with this plan; {len(opened)} joined before and open with it"
+             + (f", {len(worse)} open before and more open with it ({', '.join(short(n) for n in worse[:6])})" if worse else "")]
+    bad = []
+    for n in opened:
+        w = declared(n)
+        if w is None:
+            bad.append(f"opens: the plan opens {short(n)} ({after[n]} open), joined before it -- name it in the plan's "
+                       f"\"opens\" with the reason, or join it")
+        else:
+            notes.append(f"OPENS {short(n)} ({after[n]} open), declared: {w}")
+    for k in decl:
+        if not any(k == n or k == short(n) for n in opened):
+            notes.append(f"opens: {k} declared but not opened by this plan -- delete it from the plan")
+    return notes, bad
+
+
 # ---------------------------------------------------------------------------
 # rule gates
 # ---------------------------------------------------------------------------
@@ -1383,7 +1457,7 @@ def cmd_check(a, quiet=False, gate=True):
     group = group_of(a.plan, plan)
     for k in plan:
         if k not in ("group", "why", "tracks", "vias", "zones", "necks", "accept", "edge_ok",
-                     "rips", "ripvias", "polyrips", "polys", "nfpvias", "thermals", "marks", "guides"):
+                     "rips", "ripvias", "polyrips", "polys", "nfpvias", "thermals", "marks", "guides", "opens"):
             die(f"plan: unknown key {k!r}")
     # the baseline: from the cache, else kicad-cli started NOW, running while the scratch is built
     base_run = drccache.start(B.pcb)
@@ -1408,7 +1482,12 @@ def cmd_check(a, quiet=False, gate=True):
                     S.b.RemoveNative(item)
         made = S.write_plan(plan)
         bad += ["short: " + m for m in S.save(scratch)]
-        ocs = (open_conn(str(Path(B.pcb).resolve())), open_conn(S.b))
+        import pcbnew as _pn
+        with quiet_stderr():
+            b0 = _pn.LoadBoard(str(Path(B.pcb).resolve()))
+        ocs = (open_conn(b0), open_conn(S.b))
+        o_notes, o_bad = opens_gate(plan, net_opens(b0), net_opens(S.b))
+        bad += o_bad
         copper_notes, cbad = copper_gates(B, S)
         bad += cbad
         # copper that runs out of a relaxed DRC area: KiCad holds a segment that touches the area to the
@@ -1523,6 +1602,8 @@ def cmd_check(a, quiet=False, gate=True):
               + ("; thermals re-typed" if plan.get("thermals") else ""))
         oc0, oc1 = ocs
         print(f"open connections {oc0} -> {oc1} ({oc0 - oc1} closed; KiCad's connectivity)")
+        for n_ in o_notes:
+            print(f"   {n_}")
         for n in plan.get("necks", []):
             print(f"   neck {n['net']} at {n['width']} mm: {n['why']}")
         for e in plan.get("edge_ok", []):
@@ -1794,8 +1875,17 @@ def copper_gates(B, S):
                          f"so `audit` lists it once the plan is applied (shape.py --trackless shows it today)")
         bad += [f"shape: new {x['kind']} on {x['net']} {x['layer']} at {x['at']} size {x['size']}" for x in new]
     if G.get("via_link"):
-        _, l0, _ = VL.run(B.b, G, B.dir)
-        _, l1, _ = VL.run(S.b, G, B.dir)
+        a0, l0, _ = VL.run(B.b, G, B.dir)
+        a1, l1, _ = VL.run(S.b, G, B.dir)
+        # a declared link is lifted by vialink whatever its shape: judge it on the shape it was granted
+        d0, d1 = declared_bent_faults(B, VL, a0), declared_bent_faults(S, VL, a1)
+        dnew = {k: f for k, f in d1.items() if k not in d0}
+        notes.append(f"vialink declared: {sum(1 for x in a1 or [] if 'declared' in x and x['kind'] == 'via-angle')} "
+                     f"declared bent link(s) with this plan, {len(d0)} not the once-bent link before, {len(d1)} with it "
+                     f"({len(dnew)} new)")
+        bad += [f"vialink: declared {k[0]} via [{k[1]}, {k[2]}] pad {k[3]}: {f} -- a declared link is the once-bent "
+                f"link only: two pieces, one axial and one at 45 degrees, pad centre to via centre "
+                f"({G['via_link']['source']}; 10_layout #48 (3))" for k, f in sorted(dnew.items())]
         key = lambda x: (x["kind"], x["net"], round(x["via"][0], 2), round(x["via"][1], 2))
         k0 = {key(x) for x in l0}
         new = [x for x in l1 if key(x) not in k0]
@@ -1803,6 +1893,59 @@ def copper_gates(B, S):
                      f"({G['via_link']['source']})")
         bad += [f"vialink: new {x['kind']} on {x['net']} via {x['via']} pad {x['pad']}" for x in new]
     return notes, bad
+
+
+def bent_link_fault(R, VL, segs, pads, site):
+    """None when a declared link is the once-bent link 10_layout #48 (3) grants -- two pieces, one axial
+    and one at 45 degrees, in either order, the pad's piece on a line through the pad's centre, the
+    via's piece ending in the via's centre (the walk keeps pad centre to via centre within LINK_MAX
+    straight) -- else what is wrong with it, as text."""
+    v = next((t for t in R.b.GetTracks() if t.Type() == R.pn.PCB_VIA_T and t.m_Uuid.AsString() == site["via_uuid"]), None)
+    if v is None:
+        return "its via is not on the board"
+    lid = R.b.GetLayerID(site["layer"])
+    vp = (v.GetPosition().x, v.GetPosition().y)
+    links = [L for L in VL.links_of(R.b, v, lid, segs, pads) if L[0] == site["pad"]]
+    if not links:
+        return "no link found to re-walk"
+    _n, pad, chain, via_end = links[0]
+    pieces = chain.pieces or []
+    angs = []
+    for c in pieces:
+        dx, dy = c.GetEnd().x - c.GetStart().x, c.GetEnd().y - c.GetStart().y
+        angs.append(math.degrees(math.atan2(abs(dy), abs(dx))))
+    axial = lambda x: abs(x) < 0.5 or abs(x - 90) < 0.5
+    if len(pieces) != 2:
+        return f"{len(pieces)} pieces (angles {', '.join(f'{x:.0f}' for x in angs)})"
+    if sorted(axial(x) for x in angs) != [False, True] or not any(abs(x - 45) < 0.5 for x in angs):
+        return f"pieces at {angs[0]:.1f} and {angs[1]:.1f} degrees, not one axial and one at 45"
+    C, _ = VL.pad_frame(pad, lid)
+    last = pieces[-1]
+    A_, B_ = (last.GetStart().x, last.GetStart().y), (last.GetEnd().x, last.GetEnd().y)
+    L_ = math.hypot(B_[0] - A_[0], B_[1] - A_[1])
+    off = abs((B_[0] - A_[0]) * (C[1] - A_[1]) - (B_[1] - A_[1]) * (C[0] - A_[0])) / L_ if L_ else 0
+    if off >= 10000:
+        return f"the pad's piece is {off / 1e6:.3f} mm off the pad's centre"
+    dv = math.hypot(via_end[0] - vp[0], via_end[1] - vp[1])
+    if dv >= 5000:
+        return f"the via's piece ends {dv / 1e6:.3f} mm off the via's centre"
+    return None
+
+
+def declared_bent_faults(R, VL, sites):
+    """{(net, via x, via y, pad): fault} for every declared multi-piece link (via-angle) on board R that is
+    not the once-bent link.  vialink.live() lifts a declared site whatever its shape; the declaration
+    grants the bend, not any route (board1 R_LSJ joint1: BOOT_MODE1 R6.1, three pieces, passed)."""
+    todo = [x for x in sites or [] if "declared" in x and x["kind"] == "via-angle"]
+    if not todo:
+        return {}
+    segs, pads = VL.tables(R.b)
+    out = {}
+    for x in todo:
+        f = bent_link_fault(R, VL, segs, pads, x)
+        if f:
+            out[(x["net"], round(x["via"][0], 2), round(x["via"][1], 2), x["pad"])] = f
+    return out
 
 
 def cmd_rules(a):
