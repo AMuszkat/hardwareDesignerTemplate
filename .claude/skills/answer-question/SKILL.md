@@ -18,6 +18,11 @@ has to ask.
 
 - `kicad_project/boardN_*/QUESTIONS.md`: every entry whose status is `open`,
   `reopened` or that has no status. Note the MANIFEST hashes it quotes.
+- **A count the answer will repeat** (nets open, ends closed, cells
+  contested) is read from the board's own file the question names (its terms
+  table, its opens file), never from the question's prose: an answer once
+  published "four nets open" from a question's first paragraph when the
+  board's opens file held fourteen.
 - `.venv/bin/python tools/handoff/publish.py --check --board boardN` — if the
   handoff is stale, publish first: the question may be about a source that has
   already moved.
@@ -73,13 +78,19 @@ same problem that adds one more allowance is the failure this prevents:
 nine terms on one bus went out one at a time, each with its own two-hour
 count and its own decision, over five days.
 
-**A rung that takes a signal off a connector is checked against the pin map
-before it is offered.** Set that pin `nc` in the pin-map generator and run it
-(revert after): its checks name every earlier decision the rung breaks, and
-those go into the rung's cost as the user reads it -- with the pin the other
-board's function moves to. One such rung was put to the user naming only the
-new carrier's use of the pin; the generator's check for the older base board
-(a user decision) fired only after the user had allowed it.
+**A rung that takes a signal off a connector, or moves it to another ball of
+the SoC, is checked against the pin map before it is offered.** Run the move
+through the pin-map generator without writing anything -- its `--try
+NET=PAD|nc` where it has one (`tools/pinmap/pinmap.py --try`), else set the
+pin in the generator, run it and revert: its checks name every earlier
+decision the rung breaks, and those go into the rung's cost as the user reads
+it -- with the pin the other board's function moves to. A pool of balls a
+rung offers is the free balls the try passes, named ball by ball, never "a
+free GPIO". One such rung was put to the user naming only the new carrier's
+use of the pin; the generator's check for the older base board (a user
+decision) fired only after the user had allowed it. A later one offered four
+nets "free GPIO balls" before any was tried: six of the free balls were on a
+3.3 V bank and sixteen were boot straps.
 
 **A `WALL` question is one the board's tools wrote** (`route.py wall`, when
 a routing group's effort budget was spent or a round showed what blocks it:
